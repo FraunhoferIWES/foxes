@@ -17,6 +17,7 @@ from foxes.models.outputs import (
     FarmResultsCountWriter,
     FarmResultsOutput,
     FarmResultsPeriodWriter,
+    FarmResultsWriter,
 )
 
 
@@ -114,6 +115,75 @@ def _read_files(directory):
         with xr.open_dataset(path) as dataset:
             datasets.append(dataset.load())
     return datasets
+
+
+@pytest.mark.parametrize("states", [False, True])
+@pytest.mark.parametrize("chunk_sizes", [[4], [1, 2, 1]])
+@pytest.mark.parametrize("grouping", [None, "wind_farm", "cluster", "all"])
+def test_single_file_writers_compose_with_collectors(
+    output_algo, tmp_path, states, chunk_sizes, grouping
+):
+    # Independent writers must preserve the matching collector and exact file names.
+    options = dict(
+        variables=[FV.P, FV.AMB_P, FV.WEIGHT],
+        aggregate_turbines=grouping,
+        aggregate_states=states,
+        out_dir=tmp_path,
+    )
+    chain = OutputList(
+        outputs=[
+            FarmResultsOutput(**options),
+            FarmResultsWriter("selected.nc", write_nc_pars={"pack": False}, **options),
+            FarmResultsWriter("second.nc", write_nc_pars={"pack": False}, **options),
+        ]
+    )
+    result = _run(chain, output_algo, np.array([4, 1, 9, 2]), chunk_sizes)
+    key = {
+        None: (FC.FARM_RESULTS, FC.MEAN_FARM_RESULTS),
+        "wind_farm": (FC.FARMS_RESULTS, FC.MEAN_FARMS_RESULTS),
+        "cluster": (FC.CLUSTER_RESULTS, FC.MEAN_CLUSTER_RESULTS),
+        "all": (FC.TOTAL_FARM_RESULTS, FC.MEAN_TOTAL_FARM_RESULTS),
+    }[grouping][states]
+    assert set(result) == {key}
+    assert sorted(p.name for p in tmp_path.glob("*.nc")) == ["second.nc", "selected.nc"]
+    for path in tmp_path.glob("*.nc"):
+        with xr.open_dataset(path) as written:
+            xr.testing.assert_identical(written, result[key])
+
+
+def test_single_file_writer_preserves_raw_collection_and_empty_selection(
+    output_algo, tmp_path
+):
+    # Raw writers need independent keys, and metadata-only writes still make one file.
+    writer = FarmResultsWriter("raw.nc", variables=[FV.P], out_dir=tmp_path)
+    chain = OutputList(
+        outputs=[writer, FarmResultsOutput(variables=[FV.P], out_dir=tmp_path)]
+    )
+    result = _run(chain, output_algo, np.array([2, 7, 1]), [1, 2])
+    with xr.open_dataset(tmp_path / "raw.nc") as written:
+        xr.testing.assert_identical(written, result[FC.FARM_RESULTS])
+    empty = FarmResultsWriter("empty.nc", variables=[], out_dir=tmp_path)
+    initial = empty.get_initial_output_results(output_algo)
+    empty.finalize_results(output_algo, 0, 0, initial)
+    assert not initial
+    with xr.open_dataset(tmp_path / "empty.nc") as written:
+        assert not written.variables
+
+
+def test_single_file_writer_propagates_write_failures(
+    output_algo, tmp_path, monkeypatch
+):
+    # A failed final write must not become a successful-looking output result.
+    def fail_write(*args, **kwargs):
+        raise OSError("single-file write failed")
+
+    monkeypatch.setattr(
+        "foxes.models.outputs.farm_results_writers.write_nc", fail_write
+    )
+    writer = FarmResultsWriter("failed.nc", variables=[FV.P], out_dir=tmp_path)
+    with pytest.raises(OSError, match="single-file write failed"):
+        _run(writer, output_algo, np.arange(2), [1, 1])
+    assert not (tmp_path / "failed.nc").exists()
 
 
 @pytest.mark.parametrize("chunk_sizes", [[7], [2, 3, 2], [1] * 7])

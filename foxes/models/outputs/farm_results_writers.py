@@ -1,4 +1,4 @@
-"""Chunk-local and calendar-period NetCDF farm writer policies."""
+"""Single-file, chunk-local and calendar-period NetCDF farm writers."""
 
 from __future__ import annotations
 
@@ -7,17 +7,176 @@ from typing import TYPE_CHECKING, Any
 
 import foxes.constants as FC
 from foxes.core import Output
-from foxes.utils import Dict
+from foxes.utils import Dict, write_nc
 
 from ._result_data import _Results, _data_to_nc
 from ._result_writers import _ResultsCountWriter, _ResultsPeriodWriter
+from .farm_results import FarmResultsOutput
 
 if TYPE_CHECKING:
+    from xarray import Dataset
+
     from foxes.core import Algorithm, Engine
     from foxes.core.data import FData, MData, TData
 
 
-from .farm_results import FarmResultsOutput
+class FarmResultsWriter(FarmResultsOutput):
+    """Selected farm results written to one NetCDF file.
+
+    Reuse the collector's field selection, units and turbine/state aggregation.
+    Finalization writes the assembled dataset on the parent and returns no
+    dataset. Compose with a collector when an in-memory result is also needed.
+    Without aggregation, all selected state/turbine data is retained until
+    finalization; state aggregation retains sufficient statistics instead.
+    File-writing errors propagate to the caller.
+    """
+
+    def __init__(
+        self,
+        file_name: str | Path,
+        write_nc_pars: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        file_name
+            Destination filename, resolved through the output path options.
+            No chunk index or calendar suffix is appended.
+        write_nc_pars
+            Options forwarded to ``foxes.utils.write_nc``. Verbosity inherits
+            the executing algorithm unless explicitly overridden.
+        kwargs
+            Field selection, metadata, ``aggregate_turbines``,
+            ``aggregate_states`` and path options for ``FarmResultsOutput``.
+        """
+        self.file_name = file_name
+        self.write_nc_pars = {} if write_nc_pars is None else dict(write_nc_pars)
+        super().__init__(**kwargs)
+
+    @property
+    def _collection_key(self) -> str:
+        return self.var("farm_collection")
+
+    @property
+    def _public_key(self) -> str:
+        return self.var("written_farm_results")
+
+    def get_initial_output_results(
+        self,
+        algo: Algorithm,
+        model_data: Dataset | None = None,
+        farm_data: Dataset | None = None,
+        point_data: Dataset | None = None,
+        extra_data: dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
+        """Retain the original NetCDF options for parent-side finalization.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        model_data
+            Initial model dataset passed to the base output hook.
+        farm_data
+            Initial or supplied farm fields.
+        point_data
+            Initial target dataset, or ``None`` for farm calculations.
+        extra_data
+            Additional non-array calculation inputs.
+
+        Returns
+        -------
+        output_results
+            Run-local results borrowing this writer's NetCDF options under
+            a model-private key.
+        """
+        results = super().get_initial_output_results(
+            algo, model_data, farm_data, point_data, extra_data
+        )
+        dict.update(results, {self.var("write_nc_pars"): self.write_nc_pars})
+        return results
+
+    def set_running(
+        self,
+        algo: Algorithm,
+        data_stash: dict[str, dict[str, Any]] | None,
+        sel: dict[str, Any] | None = None,
+        verbosity: int = 0,
+    ) -> None:
+        """Remove parent-only NetCDF options from the running writer.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data_stash
+            Lifecycle stash preserving the original options, or ``None``
+            to discard the model's reference during execution.
+        sel
+            Selected states for this calculation.
+        verbosity
+            Lifecycle diagnostic level.
+        """
+        super().set_running(algo, data_stash, sel, verbosity)
+        if data_stash is not None:
+            data_stash[self.name]["write_nc_pars"] = self.write_nc_pars
+        del self.write_nc_pars
+
+    def unset_running(
+        self,
+        algo: Algorithm,
+        data_stash: dict[str, dict[str, Any]] | None,
+        sel: dict[str, Any] | None = None,
+        verbosity: int = 0,
+    ) -> None:
+        """Restore NetCDF options after execution, including failed writes.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data_stash
+            Lifecycle stash owning the original options, or ``None``.
+        sel
+            Selected states for this calculation.
+        verbosity
+            Lifecycle diagnostic level.
+        """
+        super().unset_running(algo, data_stash, sel, verbosity)
+        if data_stash is not None:
+            self.write_nc_pars = data_stash[self.name].pop("write_nc_pars")
+
+    def finalize_results(
+        self,
+        algo: Algorithm,
+        n_chunks_states: int,
+        n_chunks_targets: int,
+        output_results: Dict[str, Any],
+    ) -> None:
+        """Write one assembled farm dataset and consume this writer's results.
+
+        Parameters
+        ----------
+        algo
+            Algorithm supplying farm metadata and default writing verbosity.
+        n_chunks_states
+            Total state chunks assembled by the inherited collector.
+        n_chunks_targets
+            Total target chunks; farm fields use the first target chunk only.
+        output_results
+            Run-local results. This writer removes its private options and
+            dataset while leaving other collectors and writers unchanged.
+        """
+        super().finalize_results(
+            algo, n_chunks_states, n_chunks_targets, output_results
+        )
+        options = {
+            "verbosity": algo.verbosity,
+            **output_results.pop(self.var("write_nc_pars")),
+        }
+        data = output_results.pop(self._public_key)
+        write_nc(data, self.get_fpath(self.file_name), **options)
 
 
 class FarmResultsCountWriter(_ResultsCountWriter, FarmResultsOutput):

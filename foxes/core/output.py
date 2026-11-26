@@ -465,11 +465,11 @@ class OutputList(Output):
 
     def _update_variables(self) -> None:
         """Combine child variable requirements, with ``None`` requesting all."""
-        # Merge requirements in declaration order rather than set iteration order.
+        # Merge public requirements, including aggregation dependencies, in order.
         for vrs in ["_mdata_variables", "_fdata_variables", "_tdata_variables"]:
             v: list[str] | None = []
             for o in self._outputs:
-                vrs0 = getattr(o, vrs)
+                vrs0 = getattr(o, vrs[1:])
                 if vrs0 is None:
                     v = None
                     break

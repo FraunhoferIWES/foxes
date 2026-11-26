@@ -156,6 +156,13 @@ conversion, unassigned groups and per-entity normalization over partial selectio
 Inspect worker payloads for eliminated dimensions, including file-interval
 statistics before parent assembly. Compare uneven state/target tiles and exact
 count/calendar files, not averages of chunk means.
+Single-file farm writing is covered in `test_farm_results_outputs.py` and
+`test_remaining_outputs.py`: compare complete NetCDF datasets with matching
+collectors for every turbine/state aggregation, compose multiple writers,
+retain exact filenames and units, propagate failures, keep write options
+parent-owned, and exercise fresh and supplied results on NumPy/process engines.
+Slice collection is owned directly by `SliceData`; its existing contract,
+payload and animation suites cover the folded-in grid lifecycle.
 Run `uv run pytest tests/2_models/test_output_units.py tests/2_models/turbine_models/test_evaluation.py -q`
 for output unit metadata and power conversion. Check returned and written
 farm/point datasets, renamed tables/slices, rose frequencies, normalized rotor

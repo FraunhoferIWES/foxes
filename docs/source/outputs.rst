@@ -93,6 +93,30 @@ fields as an ``xarray.Dataset``. Without aggregation, physical fields have
 dimensions ``(state, turbine)`` and retain the original turbine order. Known
 variables include their units.
 
+To write the selected results into one NetCDF file instead, use
+``FarmResultsWriter``. It supports the same turbine and weighted state
+aggregations:
+
+    .. code-block:: python
+
+        from foxes.models.outputs import FarmResultsWriter
+
+        algo.calc_farm(
+            outputs=FarmResultsWriter(
+                file_name="mean_clusters.nc",
+                variables=[FV.CAP, FV.YLD, FV.EFF, FV.CAPF, FV.AMB_CAPF],
+                aggregate_turbines="cluster",
+                aggregate_states=True,
+                write_nc_pars={"pack": True},
+            ),
+        )
+
+The writer creates exactly the configured filename during finalization and
+returns no dataset. Compose it with ``FarmResultsOutput`` when both a file and
+an in-memory dataset are needed. Unreduced writing retains the selected
+state/turbine histories until finalization; state aggregation retains compact
+weighted statistics. This writer is configured directly through its constructor.
+
 .. _point-result-outputs:
 
 Point results
@@ -126,7 +150,8 @@ Other output classes
 The :doc:`output model API <_autoapi/foxes/models/outputs/index>` documents
 constructor options for the other output classes:
 
-* ``FarmResultsCountWriter``, ``FarmResultsChunkWriter`` and
+* ``FarmResultsWriter`` writes one complete farm result file.
+  ``FarmResultsCountWriter``, ``FarmResultsChunkWriter`` and
   ``FarmResultsPeriodWriter`` write farm results; ``PointResultsCountWriter``,
   ``PointResultsChunkWriter`` and ``PointResultsPeriodWriter`` write point
   results.

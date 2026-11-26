@@ -29,7 +29,7 @@ all of them.
 | [0015](0015-animation-helper-ownership.md) | Accepted | Keep animation composition in adopted outputs and all Sequential plugins in `foxes.models.seq_plugins`. |
 | [0016](0016-state-turbine-performance-evaluation.md) | Accepted; registration entry point superseded by [0022](0022-output-selected-turbine-evaluation.md), zero-division semantics by [0025](0025-turbine-evaluation-zero-division.md) | Keep turbine performance metrics in state-turbine data, annualize unweighted power and require explicit uncertainty for P75/P90. |
 | [0017](0017-constructor-defined-output-contract.md) | Accepted; evaluation scope superseded by [0022](0022-output-selected-turbine-evaluation.md), remaining adoption/YAML scope by [0024](0024-complete-output-adoption.md) | Promote animation dependencies to constructor-defined output models, keep scientific data run-local and preserve algorithm string/list selectors. |
-| [0018](0018-slice-first-output-hierarchy.md) | Accepted | Derive flow animations and static plots from numerical slice data, with neutral point-grid collection and shared-data keys. |
+| [0018](0018-slice-first-output-hierarchy.md) | Accepted; private collector ownership superseded by [0046](0046-single-file-farm-writer-and-slice-ownership.md) | Derive flow animations and static plots from numerical slice data, with neutral point-grid collection and shared-data keys. |
 | [0019](0019-reduced-output-payloads.md) | Accepted; evaluation scope superseded by [0022](0022-output-selected-turbine-evaluation.md) | Eliminate unnecessary output dimensions on workers and merge sufficient statistics, histograms and selected layout data without reconstructing state frames. |
 | [0020](0020-output-display-control.md) | Accepted; animation defaults and test policy superseded by [0021](0021-noninteractive-animation-and-tests.md), figure-suppression execution by [0037](0037-keyed-example-outputs.md) | Default plotting constructors to no display, enable model-book plotting display and keep blocking animation playback parent-owned and run-local. |
 | [0021](0021-noninteractive-animation-and-tests.md) | Accepted | Keep animation presets noninteractive and prohibit enabled display in tests, including mocked checks; static plotting presets remain interactive. |
@@ -57,6 +57,7 @@ all of them.
 | [0043](0043-default-farm-variable-set.md) | Accepted | Use the default farm-variable set for standard diagnostics and point-calculation inputs; remove the redundant calc set across all result families and writers. |
 | [0044](0044-explicit-farm-cropping.md) | Accepted | Expose automatic farm cropping as a dataset-states switch and disable it for WindIO resources while retaining explicit selections and interpolation policy. |
 | [0045](0045-corporate-documentation-design.md) | Accepted | Restore Fraunhofer corporate styling for Sphinx documentation without reducing existing font sizes; scientific plots and notebooks retain free design. |
+| [0046](0046-single-file-farm-writer-and-slice-ownership.md) | Accepted | Write one farm NetCDF through native collector aggregation and fold single-consumer point collection directly into SliceData, retaining genuinely shared output helpers. |
 
 ## When To Add An ADR
 

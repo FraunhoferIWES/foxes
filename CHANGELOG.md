@@ -1251,7 +1251,14 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.1
 
+- Outputs:
+  - Added `FarmResultsWriter` for a single NetCDF file with native farm,
+    cluster and weighted state aggregation.
+  - Folded the single-consumer point/grid helper into `SliceData`, retaining
+    shared count and calendar policies for farm and point writers.
 - Bug fixes:
+  - Output chains: Preserved derived-field aggregation dependencies when
+    composing collectors and writers.
   - `DatasetStates` and `TKE2TI`: Corrected the isotropic TKE-to-TI
     conversion, which overestimated turbulence intensity by 50% before clipping.
 

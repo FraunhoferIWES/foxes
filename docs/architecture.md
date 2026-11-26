@@ -334,6 +334,8 @@ updated in place during collection, then used for parent-side finalization.
 It is created before output stashing, so initialized data can remain parent-owned
 without being serialized to workers. `OutputList` combines child mappings while
 preserving their values' identity and rejects duplicate initial result keys.
+Its merged field requirements use the children's public properties, including
+power and weight dependencies needed by aggregation.
 Each output explicitly implements its own initial-result and running hooks.
 Rendering and writing options use separate model-private result keys, retaining
 original figures, axes and callbacks without recursive copying. The output's
@@ -508,13 +510,14 @@ Figure suppression propagates through its Python entry point without suppressing
 numerical output.
 See [ADR-0024](adr/0024-complete-output-adoption.md).
 
-`SliceData` owns numerical slice formatting above a private, non-rendering point
-collector. `SlicesData`, `FlowPlots2D` and `FlowAnimation` derive from `SliceData`;
+`SliceData` directly owns numerical point/grid collection, state/chunk selection
+and slice formatting. The former single-consumer `PointDataOutput` helper is
+removed. `SlicesData`, `FlowPlots2D` and `FlowAnimation` derive from `SliceData`;
 static data and plots never depend on animation settings or validation.
 Shared grids, masks and chunk buffers use neutral slice keys. Only mean
 reductions require point weights; state-resolved animations still accept
 supplied point fields without weights. See
-[ADR-0018](adr/0018-slice-first-output-hierarchy.md).
+[ADR-0046](adr/0046-single-file-farm-writer-and-slice-ownership.md).
 
 Output payloads contain only fields and axes required by the configured result.
 Mean slices return weighted point sums, not state frames or per-state weights;
@@ -602,6 +605,11 @@ The implemented farm family is:
 - `FarmResultsOutput`: retain ordered chunks and construct one dataset under
 	the `FC` result key for its grouping and state reduction, preserving retained
 	coordinates and optional names.
+- `FarmResultsWriter`: reuse farm collection and aggregation, then write one
+	NetCDF file with exactly the configured `file_name` during parent finalization.
+	Its private keys allow matching collectors and multiple writers to coexist;
+	it returns no dataset. Constructor-only configuration adds no preset suffix.
+	Unreduced runs retain selected histories; state means keep sufficient statistics.
 - `FarmResultsChunkWriter`: write one file in each state-chunk worker.
 - `FarmResultsCountWriter`: buffer ordered chunks and write fixed-size state
 	intervals, including multiple files from the final engine chunk.
@@ -615,6 +623,10 @@ processing; uniform weights become state-only only at dataset creation.
 Writer options and standard path transformations apply to every file. Count
 limits must be positive integers; period states must be chronological datetime
 values without `NaT`. See [ADR-0010](adr/0010-chunk-based-farm-outputs.md).
+The shared count and calendar policy classes remain because both farm and point
+writers use them. Single-consumer output helper classes are folded into their
+owning concrete output. See
+[ADR-0046](adr/0046-single-file-farm-writer-and-slice-ownership.md).
 
 The analogous point family is `PointResultsOutput`,
 `PointResultsChunkWriter`, `PointResultsCountWriter` and
@@ -1044,7 +1056,10 @@ subprocess.
 	[ADR-0024](adr/0024-complete-output-adoption.md).
 - Slice data owns numerical point/grid collection independently of rendering;
 	flow plots and animations specialize `SliceData`, using neutral slice keys.
-	See [ADR-0018](adr/0018-slice-first-output-hierarchy.md).
+	Single-consumer point collection belongs directly to `SliceData`; farm and
+	point writers retain their shared interval policies. Single-file farm writing
+	reuses collector aggregation and private run-local results. See
+	[ADR-0046](adr/0046-single-file-farm-writer-and-slice-ownership.md).
 - Output workers eliminate dimensions not required by the final result and
 	return mergeable sufficient statistics instead of full state frames. Private
 	coordinate payloads may be compact while data containers/public datasets keep

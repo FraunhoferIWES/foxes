@@ -144,7 +144,7 @@ Point chunk filenames include both state and target chunk indices:
 engine-supplied `MData`; point writers do not define calculation chunks.
 
 Collector-only modules are `farm_results` and `point_results`; the matching
-`farm_results_writers` and `point_results_writers` modules own every count,
+`farm_results_writers` and `point_results_writers` modules own every single-file, count,
 chunk and calendar writer. No singular writer module or generic `ResultsWriter`
 remains. Unaggregated point files retain internal `state`, `target` and
 `target_point` dimensions and every target point, unlike the algorithm's public
@@ -167,6 +167,11 @@ These keys are distinct from `*_results_all`, which
 selects available fields without grouping.
 Writers inherit the domain-specific options. See
 [ADR-0027](adr/0027-domain-result-aggregation.md).
+`FarmResultsWriter(file_name=...)` writes one farm dataset with exactly the
+configured filename and no interval suffix. It uses private collection/result
+keys, so it composes with matching collectors and other single-file writers
+without exposing a dataset result of its own. It is selected by constructor,
+not by an additional model-book factory suffix.
 
 Model-book families imply named turbine grouping: `farms_results` selects
 `aggregate_turbines="wind_farm"` and `cluster_results` selects

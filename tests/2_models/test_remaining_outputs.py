@@ -18,6 +18,7 @@ from foxes.models.outputs import (
     FarmResultsChunkWriter,
     FarmResultsCountWriter,
     FarmResultsPeriodWriter,
+    FarmResultsWriter,
     PointResultsCountWriter,
     PointResultsPeriodWriter,
     FlowAnimation,
@@ -51,6 +52,7 @@ def test_yaml_engine_inherits_quiet_level_without_overriding_options(
 @pytest.mark.parametrize(
     "cls,parameters",
     [
+        (FarmResultsWriter, {"file_name": "data.nc"}),
         (StateTurbineTable, {"to_file": "data.nc"}),
         (PointCalculator, {"to_file": "data.nc", "points": [[0, 0, 90]]}),
         (SliceData, {"to_file": "data.nc", "data_format": "xarray"}),
@@ -73,7 +75,11 @@ def test_netcdf_writers_inherit_verbosity_and_preserve_explicit_choice(
         fixed_vars={FV.WD: 270.0, FV.TI: 0.08, FV.RHO: 1.225},
     )
     options = {} if explicit is None else {"verbosity": explicit}
-    key = "write_nc_pars" if "base_name" in parameters else "write_pars"
+    key = (
+        "write_nc_pars"
+        if "base_name" in parameters or cls is FarmResultsWriter
+        else "write_pars"
+    )
     output = cls(**parameters, **{key: options}, out_dir=tmp_path)
     if isinstance(output, SliceData):
         output.grid_pars = {"n_img_points": (2, 2)}
@@ -288,6 +294,7 @@ def test_plot_configuration_stays_out_of_running_models(
         TurbineTypeCurves(sel={FC.STATE: np.zeros(20000, dtype=int)}),
         SliceData(label_map={f"unused_{i}": str(i) for i in range(5000)}),
         FlowPlots2D(normalize={f"unused_{i}": 1.0 for i in range(5000)}),
+        FarmResultsWriter("farm.nc", write_nc_pars={"engine": _ParentOnlyFigure()}),
         FarmResultsCountWriter(
             "farm", 2, write_nc_pars={"engine": _ParentOnlyFigure()}
         ),
@@ -335,6 +342,43 @@ def test_empty_buffered_writer_consumes_private_initial_results(algorithm, outpu
     initial = output.get_initial_output_results(algorithm)
     output.finalize_results(algorithm, 0, 0, initial)
     assert not initial
+
+
+@pytest.mark.parametrize("backend", ["numpy", "process"])
+@pytest.mark.parametrize("entry", ["calc_farm", "calc_outputs"])
+def test_single_file_writer_fresh_and_supplied_results(
+    algorithm, tmp_path, backend, entry, monkeypatch
+):
+    # Native state/spatial reductions must match a collector across execution paths.
+    parameters = dict(
+        variables=[FV.CAP, FV.YLD, FV.AMB_YLD, FV.EFF, FV.CAPF, FV.AMB_CAPF],
+        aggregate_turbines="all",
+        aggregate_states=True,
+        out_dir=tmp_path,
+    )
+    collector = foxes.models.outputs.FarmResultsOutput(**parameters)
+    writer = FarmResultsWriter("summary.nc", **parameters)
+    with foxes.Engine.new(backend, n_procs=2, chunk_size_states=2, verbosity=0):
+        farm = None
+        if entry == "calc_outputs":
+            farm = algorithm.calc_farm(
+                outputs=foxes.models.outputs.FarmResultsOutput(
+                    variables=[*parameters["variables"], FV.P, FV.AMB_P, FV.WEIGHT]
+                ),
+                finalize=False,
+            )
+
+            def no_physics(*args, **kwargs):
+                raise AssertionError("Supplied results must not rerun farm physics")
+
+            monkeypatch.setattr(foxes.algorithms.Downwind, "calc_farm", no_physics)
+        options = {} if farm is None else {"farm_results": farm}
+        result = getattr(algorithm, entry)(
+            outputs=[writer, collector], ret_dict=True, **options
+        )
+    assert set(result) == {FC.MEAN_TOTAL_FARM_RESULTS}
+    with xr.open_dataset(tmp_path / "summary.nc") as written:
+        xr.testing.assert_identical(written, result[FC.MEAN_TOTAL_FARM_RESULTS])
 
 
 @pytest.mark.parametrize("backend", ["numpy", "process"])
