@@ -46,6 +46,94 @@ def algorithm():
     )
 
 
+def _precomputed_slice_points():
+    """Create reusable point fields on a six-point horizontal plane."""
+    # Keep target coordinates rectangular and source fields state-resolved.
+    points = np.array(
+        [
+            [-500.0, -500.0, 90.0],
+            [-500.0, 0.0, 90.0],
+            [-500.0, 500.0, 90.0],
+            [500.0, -500.0, 90.0],
+            [500.0, 0.0, 90.0],
+            [500.0, 500.0, 90.0],
+        ]
+    )
+    return xr.Dataset(
+        {
+            FV.WS: (
+                (FC.STATE, FC.POINT),
+                np.array([6.0, 8.0, 10.0])[:, None] + np.arange(6),
+            ),
+            FV.WD: ((FC.STATE, FC.POINT), np.full((3, 6), 270.0)),
+            FV.WEIGHT: ((FC.STATE,), [0.2, 0.3, 0.5]),
+        },
+        coords={
+            FC.STATE: [10, 20, 30],
+            FC.POINT: np.arange(6),
+            **{
+                variable: ((FC.POINT,), points[:, i])
+                for i, variable in enumerate((FV.X, FV.Y, FV.H))
+            },
+        },
+    )
+
+
+def _capture_slice_output_chunks(monkeypatch):
+    """Record chunk-level array reuse before output finalization."""
+    # Retain exact target, field and payload identities by engine chunk.
+    captured = {
+        "target_ids": {},
+        "target_fields": {},
+        "coordinate_copies": {},
+        "payloads": {},
+    }
+    calculate = SliceData.calculate
+    collect_targets = SliceData._collect_targets
+
+    def capture_calculate(
+        self, algo, mdata, fdata, tdata, model_results, chunk_results=None
+    ):
+        result = calculate(
+            self, algo, mdata, fdata, tdata, model_results, chunk_results
+        )
+        key = (mdata.chunki_states, mdata.chunki_points)
+        captured["target_ids"].setdefault(key, set()).add(id(tdata))
+        captured["payloads"].setdefault(key, {})[self.result_name] = result[
+            self._result_key
+        ]
+        return result
+
+    def capture_targets(self, mdata, tdata, variables=None, include_points=True):
+        key = (mdata.chunki_states, mdata.chunki_points)
+        requested = self._required_variables() if variables is None else variables
+        captured["target_fields"].setdefault(key, []).extend(requested)
+        captured["coordinate_copies"][key] = (
+            captured["coordinate_copies"].get(key, 0) + include_points
+        )
+        return collect_targets(self, mdata, tdata, variables, include_points)
+
+    # Observe base implementations across SliceData subclasses.
+    monkeypatch.setattr(SliceData, "calculate", capture_calculate)
+    monkeypatch.setattr(SliceData, "_collect_targets", capture_targets)
+    return captured
+
+
+def _assert_slice_chunk_reuse(captured):
+    """Check that each target chunk is copied once and borrowed by siblings."""
+    # Every sibling must see the same source and common numerical field arrays.
+    for key, outputs in captured["payloads"].items():
+        assert len(captured["target_ids"][key]) == 1
+        assert set(outputs) == {"slice_data", "flow_plot"}
+        assert np.shares_memory(
+            outputs["slice_data"]["values"][FV.WS],
+            outputs["flow_plot"]["values"][FV.WS],
+        )
+        assert captured["target_fields"][key].count(FV.WS) == 1
+        assert captured["target_fields"][key].count(FV.WD) == 1
+        assert captured["coordinate_copies"][key] == 1
+
+
 @pytest.mark.parametrize("variables", [[FV.REWS], None])
 @pytest.mark.parametrize("states_sel", [None, [30, 10]])
 @pytest.mark.parametrize("ret_dict", [False, True])
@@ -150,6 +238,90 @@ def test_slice_execution_contract(algorithm, plane, entry, monkeypatch):
     np.testing.assert_allclose(result[FV.WS].values[:, 0, 0], [6.0, 8.0, 10.0])
     assert result.sizes[plane[0]] == 2
     assert result.sizes[plane[1]] == 3
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("reduction", ["states", "mean"])
+def test_slice_outputs_reuse_target_arrays(algorithm, monkeypatch, reverse, reduction):
+    # Configure overlapping outputs with independently filtered final datasets.
+    slice_output = SliceData(
+        variables=[FV.WS, FV.WD],
+        reduction=reduction,
+        states_sel=[30, 10],
+        grid_pars={"n_img_points": (2, 3)},
+        result_name="slice_data",
+    )
+    flow_output = FlowPlots2D(
+        var=FV.WS,
+        reduction=reduction,
+        states_sel=[10, 30],
+        plot=False,
+        grid_pars={"n_img_points": (2, 3)},
+        result_name="flow_plot",
+    )
+    outputs = [flow_output, slice_output] if reverse else [slice_output, flow_output]
+
+    # Supply the exact same target dataset to both output collectors.
+    precomputed = _precomputed_slice_points()
+    captured = _capture_slice_output_chunks(monkeypatch)
+
+    # Run output-only chunking with precomputed target fields.
+    def reject_calc_points(_algo):
+        raise AssertionError("Supplied point data must be reused")
+
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=2, verbosity=0
+    ):
+        farm = algorithm.calc_farm(outputs="farm_results_all", finalize=False)
+        for output in outputs:
+            monkeypatch.setattr(output, "get_calc_points", reject_calc_points)
+        results = algorithm.calc_outputs(
+            outputs=outputs,
+            farm_results=farm,
+            point_results=precomputed,
+            ret_dict=True,
+        )
+
+    # Verify both shared numerical storage and independent public filtering.
+    assert set(results) == {"slice_data", "flow_plot"}
+    _assert_slice_chunk_reuse(captured)
+    assert FV.WD in results["slice_data"]
+    flow_data = results["flow_plot"][1]
+    assert FV.WD not in flow_data
+    if reduction == "states":
+        np.testing.assert_array_equal(results["slice_data"][FC.STATE], [30, 10])
+        np.testing.assert_array_equal(results["flow_plot"][2], [10, 30])
+        flow_speed = flow_data[FV.WS].sel({FC.STATE: [30, 10]})
+    else:
+        flow_speed = flow_data[FV.WS]
+    xr.testing.assert_equal(results["slice_data"][FV.WS], flow_speed)
+
+
+@pytest.mark.parametrize("engine", ["numpy", "process"])
+def test_mean_flow_plot_on_precomputed_points(algorithm, engine):
+    # Exercise the shared target payload through the selected engine.
+    output = FlowPlots2D(
+        var=FV.WS,
+        reduction="mean",
+        plot=True,
+        ret_data=True,
+        grid_pars={"n_img_points": (2, 3)},
+    )
+    with foxes.Engine.new(
+        engine, n_procs=2, chunk_size_states=2, chunk_size_points=2, verbosity=0
+    ):
+        farm = algorithm.calc_farm(outputs="farm_results_all", finalize=False)
+        figure, data = algorithm.calc_outputs(
+            outputs=output, farm_results=farm, point_results=_precomputed_slice_points()
+        )
+
+    # Rendering and the numerical weighted mean must both survive transport.
+    try:
+        np.testing.assert_allclose(
+            data[FV.WS].values, np.array([[8.6, 11.6], [9.6, 12.6], [10.6, 13.6]])
+        )
+    finally:
+        plt.close(figure)
 
 
 @pytest.mark.parametrize("farm_variables", [None, [], [FV.P], [FV.AMB_WD]])
@@ -747,7 +919,7 @@ def test_slice_owns_flat_formatting_inputs(algorithm, monkeypatch, output_type):
     format_payload = output.format_payload
     results_seen = []
 
-    def format_selected(algo, payload, output_results):
+    def format_selected(algo, payload, collected_results):
         assert output.running
         assert not hasattr(output, "normalize")
         assert not hasattr(output, "normalize_v")
@@ -755,26 +927,27 @@ def test_slice_owns_flat_formatting_inputs(algorithm, monkeypatch, output_type):
         assert not hasattr(output, "write_pars")
         assert not hasattr(output, "vmin")
         assert not hasattr(output, "vmax")
-        assert output_results[output.var("normalize")] is normalize
-        assert output_results[output.var("normalize_v")] is normalize_v
-        assert output_results[output.var("label_map")] is label_map
-        assert output_results[output.var("write_pars")] is write_pars
-        assert output_results[output.var("vmin")] is vmin
-        assert output_results[output.var("vmax")] is vmax
+        assert collected_results[output.var("normalize")] is normalize
+        assert collected_results[output.var("normalize_v")] is normalize_v
+        assert collected_results[output.var("label_map")] is label_map
+        assert collected_results[output.var("write_pars")] is write_pars
+        assert collected_results[output.var("vmin")] is vmin
+        assert collected_results[output.var("vmax")] is vmax
         if isinstance(output, FlowPlots2D):
             assert not hasattr(output, "plot_options")
             assert (
-                output_results[output.var("plot_options")]["ax"]
+                collected_results[output.var("plot_options")]["ax"]
                 is kwargs["plot_pars"]["ax"]
             )
-        results_seen.append(output_results)
-        return format_payload(algo, payload, output_results)
+        results_seen.append(collected_results)
+        return format_payload(algo, payload, collected_results)
 
     monkeypatch.setattr(output, "format_payload", format_selected)
     with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
         results = algorithm.calc_farm(outputs=output, ret_dict=True)
     assert len(results_seen) == 1
-    assert set(results_seen[0]) == set(results) == {output.result_name}
+    assert set(results) == {output.result_name}
+    assert not results_seen[0]
     assert output.normalize is normalize
     assert output.normalize_v is normalize_v
     assert output.label_map is label_map

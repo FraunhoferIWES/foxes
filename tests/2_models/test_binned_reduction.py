@@ -241,7 +241,7 @@ def test_support_rose_parent_figures_are_lightweight_and_restored(
     try:
         algo.initialize()
         algo.init_model(output)
-        initial = output.get_initial_output_results(algo)
+        initial = output.get_initial_collected_results(algo)
         assert initial[output.var("plot_pars")] is original
         assert isinstance(initial[output.var("data")], xr.Dataset)
         stash = {}

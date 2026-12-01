@@ -137,6 +137,10 @@ class DatasetOutput(FarmResultsOutput):
         self._point_parameters: list[dict[str, Any]] = []
         self._chunk_size_points: int | None = None
 
+    def get_result_key(self, result_name: str) -> str:
+        default = self.result_name if result_name == "result" else self.var(result_name)
+        return self._result_name_map.get(result_name, default)
+
     def initialize(
         self,
         algo: Algorithm,
@@ -346,13 +350,13 @@ class DatasetOutput(FarmResultsOutput):
         """
         return None
 
-    def update_results(
+    def collect_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
         """Transfer private chunk payloads into engine-owned accumulation buffers.
 
@@ -366,21 +370,22 @@ class DatasetOutput(FarmResultsOutput):
             Total engine target chunks.
         new_chunk_results
             New chunk payloads indexed by state/target chunk; the private entry is consumed.
-        output_results
-            Run-local mapping that owns output buffers and final public results.
+        collected_results
+            Run-local mapping that owns output buffers.
             Other outputs' entries must remain untouched.
         """
         # Keep buffers in the engine-owned mapping, separate from returned values.
         key = self.var("data")
-        output_results.setdefault(key, {}).update(new_chunk_results.pop(key, {}))
+        if key in new_chunk_results:
+            collected_results.setdefault(key, {}).update(new_chunk_results.pop(key))
 
     def finalize_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Assemble a parent-side dataset and apply the configured final operation.
 
         Parameters
@@ -391,9 +396,14 @@ class DatasetOutput(FarmResultsOutput):
             Total number of engine state chunks.
         n_chunks_targets
             Total number of engine target chunks.
-        output_results
-            Run-local mapping that owns output buffers and final public results.
+        collected_results
+            Run-local mapping that owns output buffers.
             Other outputs' entries must remain untouched.
+
+        Returns
+        -------
+        output_results
+            The transformed dataset or other configured public result.
 
         Notes
         -----
@@ -404,16 +414,16 @@ class DatasetOutput(FarmResultsOutput):
         from xarray import Dataset
 
         # Construct xarray only on the parent, after all scientific chunks finish.
-        chunks = output_results.pop(self.var("data"), {})
+        chunks = collected_results.pop(self.var("data"), {})
         if self.use_points and chunks:
             if self._collector is None:
                 raise RuntimeError(f"{self.name}: No point collector configured")
             collected: Dict[str, Any] = Dict({FC.POINT_RESULTS: chunks})
-            self._collector.finalize_results(
+            point_results = self._collector.finalize_results(
                 algo, n_chunks_states, n_chunks_targets, collected
             )
             data = (
-                collected[FC.POINT_RESULTS]
+                point_results[FC.POINT_RESULTS]
                 .sel({FC.TPOINT: 0}, drop=True)
                 .rename({FC.TARGET: FC.POINT})
             )
@@ -431,7 +441,8 @@ class DatasetOutput(FarmResultsOutput):
             data = Dataset()
 
         _set_units(data)
-        output_results[self.result_name] = self.process(algo, data, output_results)
+        result = self.process(algo, data, collected_results)
+        return Dict({self.get_result_key("result"): result}, _name="output_results")
 
     def process(
         self, algo: Algorithm, data: Dataset, output_results: Dict[str, Any]

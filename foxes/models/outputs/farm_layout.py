@@ -8,6 +8,7 @@ import numpy as np
 
 import foxes.constants as FC
 import foxes.variables as FV
+from foxes.utils import Dict
 
 from . import _layout
 from ._dataset_output import DatasetOutput
@@ -17,7 +18,6 @@ if TYPE_CHECKING:
     from xarray import Dataset
 
     from foxes.core import Algorithm, FData, MData, TData
-    from foxes.utils import Dict
 
 
 class FarmLayoutOutput(DatasetOutput):
@@ -86,7 +86,7 @@ class FarmLayoutOutput(DatasetOutput):
                 fields.append(FV.WEIGHT)
         return tuple(dict.fromkeys(fields))
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -114,7 +114,7 @@ class FarmLayoutOutput(DatasetOutput):
         output_results
             Run-owned results borrowing this layout's original parameters.
         """
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(results, {self.var("parameters"): self.parameters})
@@ -329,8 +329,8 @@ class FarmLayoutOutput(DatasetOutput):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Render or export compact geometry and globally merged colour values.
 
         Parameters
@@ -341,8 +341,13 @@ class FarmLayoutOutput(DatasetOutput):
             Total engine state chunks.
         n_chunks_targets
             Total engine target chunks.
+        collected_results
+            Run-local buffers consumed by this output.
+
+        Returns
+        -------
         output_results
-            Run-local buffers, consumed and replaced with the configured layout
+            The configured layout
             data, axes or writer result.
 
         Raises
@@ -354,8 +359,8 @@ class FarmLayoutOutput(DatasetOutput):
         """
         from xarray import Dataset
 
-        parameters = output_results.pop(self.var("parameters"))
-        chunks = output_results.pop(self.var("data"), {})
+        parameters = collected_results.pop(self.var("parameters"))
+        chunks = collected_results.pop(self.var("data"), {})
         ordered = [chunks[key] for key in sorted(chunks)]
         fields: dict[str, Any] = {}
         if self.from_results:
@@ -392,7 +397,8 @@ class FarmLayoutOutput(DatasetOutput):
             else None
         )
         _set_units(data, power_unit)
-        output_results[self.result_name] = self.process(algo, data, parameters)
+        result = self.process(algo, data, parameters)
+        return Dict({self.get_result_key("result"): result}, _name="output_results")
 
     def process(
         self, algo: Algorithm, data: Dataset, parameters: dict[str, Any]

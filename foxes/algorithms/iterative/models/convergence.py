@@ -7,10 +7,12 @@ from typing import TYPE_CHECKING
 from foxes.utils import delta_wd
 import foxes.variables as FV
 import foxes.constants as FC
+from foxes.models.outputs import FarmResultsOutput
 
 if TYPE_CHECKING:
     from xarray import Dataset
-    from foxes.core.algorithm import Algorithm
+    from foxes.core import Algorithm, FData, MData
+    from foxes.models.outputs._result_data import _Results
 
 
 class ConvCrit(metaclass=ABCMeta):
@@ -313,3 +315,41 @@ class DefaultConv(ConvVarDelta):
                 FV.CT: 1e-7,
             }
         )
+
+
+class _ConvergenceOutput(FarmResultsOutput):
+    """Collect private native-unit history for the iterative solver."""
+
+    def _collect_chunk(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        existing_results: _Results | None = None,
+        reduce_states: bool = True,
+        variables: list[str] | None = None,
+    ) -> _Results:
+        """Retain native power and state histories without output conversion.
+
+        Parameters
+        ----------
+        algo
+            Unused by raw field collection.
+        mdata
+            Chunk metadata supplying state coordinates.
+        fdata
+            Native-unit farm fields in their incoming downwind turbine order.
+        existing_results
+            Unused; convergence history owns its private payload.
+        reduce_states
+            Unused; convergence history always retains individual states.
+        variables
+            Optional field selection for rebuilding a shared raw payload.
+
+        Returns
+        -------
+        payload
+            Selected dimensioned fields and coordinates, with native power
+            values and no common power-unit attribute.
+        """
+        return self._collect_fields(mdata, fdata, variables)

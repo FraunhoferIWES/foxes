@@ -17,6 +17,7 @@ from foxes.models.outputs import (
     PointResultsCountWriter,
     PointResultsOutput,
     PointResultsPeriodWriter,
+    PointResultsWriter,
 )
 
 
@@ -62,7 +63,7 @@ def _run(
 ):
     """Feed all engine tiles, incrementally or in one parent update."""
     algo = SimpleNamespace(verbosity=0)
-    results = output.get_initial_output_results(algo)
+    collected = output.get_initial_collected_results(algo)
     pending = foxes.utils.Dict()
     state_edges = np.r_[0, np.cumsum(state_sizes)]
     target_edges = np.r_[0, np.cumsum(target_sizes)]
@@ -82,15 +83,14 @@ def _run(
             for name, payload in calculated.items():
                 pending.setdefault(name, {})[(state, target)] = payload
             if not batched:
-                output.update_results(
-                    algo, len(state_sizes), len(target_sizes), pending, results
+                output.collect_results(
+                    algo, len(state_sizes), len(target_sizes), pending, collected
                 )
     if batched:
-        output.update_results(
-            algo, len(state_sizes), len(target_sizes), pending, results
+        output.collect_results(
+            algo, len(state_sizes), len(target_sizes), pending, collected
         )
-    output.finalize_results(algo, len(state_sizes), len(target_sizes), results)
-    return results
+    return output.finalize_results(algo, len(state_sizes), len(target_sizes), collected)
 
 
 def _read_files(directory, prefix="points"):
@@ -174,6 +174,27 @@ def test_composed_collectors_and_writers_select_independent_fields(tmp_path, rev
     assert set(result[FC.POINT_RESULTS].data_vars) == {FV.WS}
     assert all(set(ds.data_vars) == {FV.AMB_WS} for ds in _read_files(tmp_path))
     assert len(_read_files(tmp_path, "weights")) == 4
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_single_file_writer_composes_with_collector(tmp_path, reverse):
+    outputs = [
+        PointResultsOutput(variables=[FV.WS], out_dir=tmp_path),
+        PointResultsWriter(
+            "selected.nc",
+            variables=[FV.AMB_WS],
+            out_dir=tmp_path,
+            write_nc_pars={"verbosity": 0},
+        ),
+    ]
+    chain = OutputList(outputs=outputs[::-1] if reverse else outputs, out_dir=tmp_path)
+    with foxes.Engine.new("numpy", verbosity=0):
+        result = _run(chain, np.arange(7))
+    assert set(result) == {FC.POINT_RESULTS}
+    assert set(result[FC.POINT_RESULTS].data_vars) == {FV.WS}
+    with xr.open_dataset(tmp_path / "selected.nc") as written:
+        assert set(written.data_vars) == {FV.AMB_WS}
+        assert written.sizes[FC.TPOINT] == 2
 
 
 @pytest.mark.parametrize(
@@ -381,12 +402,12 @@ def test_buffered_writer_rejects_duplicate_or_invalid_tiles(tmp_path, key):
     mdata, tdata, values = _chunk(np.arange(2), np.arange(2), np.arange(1))
     calculated = output.calculate(algo, mdata, FData(), tdata, values)
     name, payload = next(iter(calculated.items()))
-    results = output.get_initial_output_results(algo)
-    output.update_results(
+    results = output.get_initial_collected_results(algo)
+    output.collect_results(
         algo, 1, 2, foxes.utils.Dict({name: {(0, 0): payload}}), results
     )
     with pytest.raises(ValueError, match="Unexpected point chunk"):
-        output.update_results(
+        output.collect_results(
             algo, 1, 2, foxes.utils.Dict({name: {key: payload}}), results
         )
 
@@ -398,8 +419,8 @@ def test_buffered_writer_rejects_missing_target_tile(tmp_path):
     name, payload = next(
         iter(output.calculate(algo, mdata, FData(), tdata, values).items())
     )
-    results = output.get_initial_output_results(algo)
-    output.update_results(
+    results = output.get_initial_collected_results(algo)
+    output.collect_results(
         algo, 1, 2, foxes.utils.Dict({name: {(0, 0): payload}}), results
     )
     with pytest.raises(ValueError, match="Missing point result chunks"):

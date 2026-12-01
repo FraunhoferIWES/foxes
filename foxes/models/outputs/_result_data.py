@@ -55,7 +55,11 @@ def _validate_chunk_pair(first: _Results, chunk: _Results, dimension: str) -> No
             )
 
 
-def _combine_chunks(chunks: list[_Results], dimension: str = FC.STATE) -> _Results:
+def _combine_chunks(
+    chunks: list[_Results],
+    dimension: str = FC.STATE,
+    variables: list[str] | None = None,
+) -> _Results:
     """Join ordered result payloads without mutating source chunks.
 
     Parameters
@@ -65,6 +69,9 @@ def _combine_chunks(chunks: list[_Results], dimension: str = FC.STATE) -> _Resul
     dimension
         Retained axis to concatenate. Other coordinates and static fields must
         agree across chunks.
+    variables
+        List of variable names to include in the concatenation. If None,
+        all variables are included.
 
     Returns
     -------
@@ -96,6 +103,7 @@ def _combine_chunks(chunks: list[_Results], dimension: str = FC.STATE) -> _Resul
             else values,
         )
         for variable, (dims, values) in first["data_vars"].items()
+        if variables is None or variable in variables
     }
     return dict(coords=coords, data_vars=data_vars, attrs=first["attrs"].copy())
 

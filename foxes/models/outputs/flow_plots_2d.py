@@ -82,7 +82,7 @@ class FlowPlots2D(SliceData):
         self.ret_data = ret_data
         self.plot_options = {} if plot_pars is None else dict(plot_pars)
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -110,7 +110,7 @@ class FlowPlots2D(SliceData):
         output_results
             Slice inputs extended with private plotting options.
         """
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(results, {self.var("plot_options"): self.plot_options})
@@ -183,8 +183,8 @@ class FlowPlots2D(SliceData):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Format slices and consume this plot's private options.
 
         Parameters
@@ -195,16 +195,20 @@ class FlowPlots2D(SliceData):
             Total state chunks.
         n_chunks_targets
             Total target chunks.
-        output_results
+        collected_results
             Run-local inputs replaced by the public plot result.
         """
-        super().finalize_results(
-            algo, n_chunks_states, n_chunks_targets, output_results
+        results = super().finalize_results(
+            algo, n_chunks_states, n_chunks_targets, collected_results
         )
-        output_results.pop(self.var("plot_options"))
+        collected_results.pop(self.var("plot_options"))
+        return results
 
     def format_payload(
-        self, algo: Algorithm, payload: dict[str, Any], output_results: Dict[str, Any]
+        self,
+        algo: Algorithm,
+        payload: dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> Any:
         """Render the configured field from run-local numerical frames.
 
@@ -214,7 +218,7 @@ class FlowPlots2D(SliceData):
             Executing algorithm.
         payload
             Combined selected states, farm metadata, points and field arrays.
-        output_results
+        collected_results
             Run-local results containing private plotting and writing options,
             including caller-supplied axes.
 
@@ -226,11 +230,11 @@ class FlowPlots2D(SliceData):
         # Rendering functions consume explicit data, not dataset-bound output objects.
         grid = self._grid_data(payload)
         grid = tuple(
-            coordinate / output_results[self.var("normalize")].get(axis, 1)
+            coordinate / collected_results[self.var("normalize")].get(axis, 1)
             for axis, coordinate in zip("xyz", grid[:3])
         ) + (grid[3],)
         a, b = [grid["xyz".index(axis)] for axis in self.plane]
-        values = self._field_data(payload, output_results)
+        values = self._field_data(payload, collected_results)
         states = payload["states"]
         if self.reduction == "mean":
             states = np.array(["mean"])
@@ -241,16 +245,16 @@ class FlowPlots2D(SliceData):
             var=self.variable,
             variables=list(self.fields),
             data_format="numpy",
-            vmin=output_results[self.var("vmin")].get(self.variable),
-            vmax=output_results[self.var("vmax")].get(self.variable),
+            vmin=collected_results[self.var("vmin")].get(self.variable),
+            vmax=collected_results[self.var("vmax")].get(self.variable),
             x_direction=self._grid_options.get("x_direction", 270),
         )
         if not self.plot or self.nofig:
-            data = self._format_data(payload, output_results)
+            data = self._format_data(payload, collected_results)
             parameters["data_format"] = self.data_format
             if self.to_file is not None:
                 self._write_data(
-                    data, algo.verbosity, output_results[self.var("write_pars")]
+                    data, algo.verbosity, collected_results[self.var("write_pars")]
                 )
             if self.reduction == "mean":
                 return parameters, data, grid
@@ -259,7 +263,7 @@ class FlowPlots2D(SliceData):
             {v: ((FC.STATE, FC.TURBINE), d) for v, d in payload["farm"].items()},
             coords={FC.STATE: states},
         )
-        options = dict(output_results[self.var("plot_options")])
+        options = dict(collected_results[self.var("plot_options")])
         options.setdefault("vlabel", get_data_info(self.variable)[1])
         generator = getattr(_flow_figures, f"_gen_states_fig_{self.plane}")(
             farm, self, (parameters, data, states, grid), **options
@@ -274,10 +278,10 @@ class FlowPlots2D(SliceData):
             figure = figures[0][0] if isinstance(figures[0], tuple) else figures[0]
             figure.savefig(
                 self.get_fpath(self.to_file),
-                **output_results[self.var("write_pars")],
+                **collected_results[self.var("write_pars")],
             )
         result = (
-            (result, self._format_data(payload, output_results))
+            (result, self._format_data(payload, collected_results))
             if self.ret_data
             else result
         )

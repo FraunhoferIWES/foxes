@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import foxes.constants as FC
-from foxes.core import Output
+from foxes.core import Output, get_engine
 from foxes.utils import Dict, write_nc
 
-from ._result_data import _Results, _data_to_nc
+from ._aggregation import _state_statistics
+from ._result_data import _Results, _data_to_nc, _select_states
 from ._result_writers import _ResultsCountWriter, _ResultsPeriodWriter
-from .farm_results import FarmResultsOutput
+from .farm_results import FarmResultsOutput, _shared_farm_variables
 
 if TYPE_CHECKING:
     from xarray import Dataset
@@ -54,15 +55,7 @@ class FarmResultsWriter(FarmResultsOutput):
         self.write_nc_pars = {} if write_nc_pars is None else dict(write_nc_pars)
         super().__init__(**kwargs)
 
-    @property
-    def _collection_key(self) -> str:
-        return self.var("farm_collection")
-
-    @property
-    def _public_key(self) -> str:
-        return self.var("written_farm_results")
-
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -91,7 +84,7 @@ class FarmResultsWriter(FarmResultsOutput):
             Run-local results borrowing this writer's NetCDF options under
             a model-private key.
         """
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(results, {self.var("write_nc_pars"): self.write_nc_pars})
@@ -152,8 +145,8 @@ class FarmResultsWriter(FarmResultsOutput):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Write one assembled farm dataset and consume this writer's results.
 
         Parameters
@@ -164,22 +157,23 @@ class FarmResultsWriter(FarmResultsOutput):
             Total state chunks assembled by the inherited collector.
         n_chunks_targets
             Total target chunks; farm fields use the first target chunk only.
-        output_results
+        collected_results
             Run-local results. This writer removes its private options and
             dataset while leaving other collectors and writers unchanged.
         """
-        super().finalize_results(
-            algo, n_chunks_states, n_chunks_targets, output_results
+        results = super().finalize_results(
+            algo, n_chunks_states, n_chunks_targets, collected_results
         )
         options = {
             "verbosity": algo.verbosity,
-            **output_results.pop(self.var("write_nc_pars")),
+            **collected_results.pop(self.var("write_nc_pars")),
         }
-        data = output_results.pop(self._public_key)
+        data = results.pop(self.get_result_key(self._results_key))
         write_nc(data, self.get_fpath(self.file_name), **options)
+        return results
 
 
-class FarmResultsCountWriter(_ResultsCountWriter, FarmResultsOutput):
+class FarmResultsCountWriter(FarmResultsOutput):
     """Farm files with a fixed state limit, independent of engine chunk sizes.
 
     Configure count-limited farm files.
@@ -191,6 +185,11 @@ class FarmResultsCountWriter(_ResultsCountWriter, FarmResultsOutput):
     """
 
     _RESULTS = FC.FARM_RESULTS
+
+    @property
+    def _result_key(self) -> str:
+        """Use the inherited farm key rather than allocating a writer buffer."""
+        return self._results_key
 
     def __init__(
         self,
@@ -213,9 +212,97 @@ class FarmResultsCountWriter(_ResultsCountWriter, FarmResultsOutput):
             Field selection, ``aggregate_turbines``, ``aggregate_states``,
             metadata and path options for ``FarmResultsOutput``.
         """
-        super().__init__(
-            base_name, n_states_per_file, write_nc_pars=write_nc_pars, **kwargs
+        self.base_name = base_name
+        self.n_states_per_file = n_states_per_file
+        self.write_nc_pars = {} if write_nc_pars is None else dict(write_nc_pars)
+        super().__init__(**kwargs)
+        self._count_writer = self._make_count_writer(base_name, n_states_per_file)
+
+    def _make_count_writer(
+        self, base_name: str | Path, n_states_per_file: int
+    ) -> _ResultsCountWriter:
+        """Create the count-interval policy used by this output."""
+        return _ResultsCountWriter(self, base_name, n_states_per_file)
+
+    def get_initial_collected_results(
+        self,
+        algo: Algorithm,
+        model_data: Dataset | None = None,
+        farm_data: Dataset | None = None,
+        point_data: Dataset | None = None,
+        extra_data: dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
+        """Store file options in the parent-owned results mapping.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        model_data
+            Initial model data passed to the base output hook.
+        farm_data
+            Initial farm data passed to the base output hook.
+        point_data
+            Initial target data, or ``None`` for farm calculations.
+        extra_data
+            Additional non-array calculation inputs.
+
+        Returns
+        -------
+        collected_results
+            Initial collected results with this writer's NetCDF options.
+        """
+        results = super().get_initial_collected_results(
+            algo, model_data, farm_data, point_data, extra_data
         )
+        self._count_writer.add_initial_collected_results(results)
+        return results
+
+    def set_running(
+        self,
+        algo: Algorithm,
+        data_stash: dict[str, dict[str, Any]] | None,
+        sel: dict[str, Any] | None = None,
+        verbosity: int = 0,
+    ) -> None:
+        """Move file options off the output while workers execute.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data_stash
+            Lifecycle storage, or ``None`` to retain model state.
+        sel
+            Selected states for this calculation, if any.
+        verbosity
+            Lifecycle reporting level.
+        """
+        super().set_running(algo, data_stash, sel, verbosity)
+        self._count_writer.set_running(data_stash)
+
+    def unset_running(
+        self,
+        algo: Algorithm,
+        data_stash: dict[str, dict[str, Any]] | None,
+        sel: dict[str, Any] | None = None,
+        verbosity: int = 0,
+    ) -> None:
+        """Restore file options after workers finish.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data_stash
+            Lifecycle storage containing this writer's options.
+        sel
+            Selected states for this calculation, if any.
+        verbosity
+            Lifecycle reporting level.
+        """
+        super().unset_running(algo, data_stash, sel, verbosity)
+        self._count_writer.unset_running(data_stash)
 
     def calculate(  # type: ignore[override]
         self,
@@ -226,7 +313,7 @@ class FarmResultsCountWriter(_ResultsCountWriter, FarmResultsOutput):
         model_results: Any,
         chunk_results: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
-        """Collect an independent farm payload for this writer.
+        """Add selected fields to the shared farm payload for this writer.
 
         Parameters
         ----------
@@ -246,20 +333,157 @@ class FarmResultsCountWriter(_ResultsCountWriter, FarmResultsOutput):
         Returns
         -------
         chunk_results
-            The shared mapping with this model's private farm payload key.
+            The shared farm result mapping, extended under its domain result key.
         """
-        # Collect independent variables even when another farm output ran first.
+        # Preserve the shared mapping before adding this writer's selected fields.
         chunk_results = Output.calculate(
             self, algo, mdata, fdata, tdata, model_results, chunk_results
         )
-        if mdata.chunki_points != 0:
+        if mdata.chunki_points not in (None, 0):
             return chunk_results
-        payload = self._collect_chunk(algo, mdata, fdata, reduce_states=False)
-        payload["attrs"].update(base_name=str(self.base_name))
-        chunk_results[self._result_key] = (
-            self._state_intervals(mdata, payload) if self.aggregate_states else payload
-        )
+
+        # Use interval statistics until another output needs the shared raw fields.
+        existing = chunk_results.get(self._results_key)
+        if self.aggregate_states and existing is None:
+            payload = self._collect_chunk(algo, mdata, fdata, reduce_states=False)
+            chunk_results[self._results_key] = self._count_writer._state_intervals(
+                mdata, payload
+            )
+        elif (
+            self.aggregate_states
+            and existing is not None
+            and FC.STATE not in existing.get("coords", {})
+        ):
+            previous = _shared_farm_variables(existing)
+            selected = (
+                list(fdata) if self.fdata_variables is None else self.fdata_variables
+            )
+            variables = list(dict.fromkeys([*previous, *selected]))
+            payload = self._collect_chunk(
+                algo, mdata, fdata, reduce_states=False, variables=variables
+            )
+            chunk_results[self._results_key] = payload
+        else:
+            payload = self._collect_chunk(
+                algo,
+                mdata,
+                fdata,
+                existing_results=existing,
+                reduce_states=False,
+            )
+            chunk_results[self._results_key] = payload
         return chunk_results
+
+    def collect_results(
+        self,
+        algo: Algorithm,
+        n_chunks_states: int,
+        n_chunks_targets: int,
+        new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
+        collected_results: Dict[str, Any],
+    ) -> None:
+        """Collect the inherited farm payload without creating a writer buffer."""
+        FarmResultsOutput.collect_results(
+            self,
+            algo,
+            n_chunks_states,
+            n_chunks_targets,
+            new_chunk_results,
+            collected_results,
+        )
+
+    def _state_intervals(self, payload: _Results, state_offset: int) -> dict[str, Any]:
+        """Reduce each state interval from the inherited farm payload."""
+        states = payload["coords"][FC.STATE]
+        if not len(states):
+            raise ValueError(f"{self.name}: Cannot write an empty state chunk")
+        writer = self._count_writer
+        writer._validate_chunk(payload, None)
+        intervals = []
+        start = 0
+        while start < len(states):
+            size = writer._interval_size(states[start:], state_offset + start)
+            selected = _select_states(payload, start, start + size)
+            writer._file_attrs(selected)
+            stats = _state_statistics(selected)
+            stats["attrs"].update(
+                __interval_key=writer._interval_key(
+                    states[start], state_offset + start
+                ),
+                __interval_first=states[start],
+                __interval_last=states[start + size - 1],
+                __interval_n_states=size,
+            )
+            intervals.append(stats)
+            start += size
+        return {"intervals": intervals}
+
+    def finalize_results(
+        self,
+        algo: Algorithm,
+        n_chunks_states: int,
+        n_chunks_targets: int,
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Write files from shared farm chunks without returning a farm dataset."""
+        write_nc_pars = collected_results.pop(self.var("write_nc_pars"))
+        chunks = collected_results.get(self._results_key, {})
+        ordered = []
+        for index in range(n_chunks_states):
+            key = (index, 0)
+            if key not in chunks:
+                raise ValueError(f"{self.name}: Missing result chunk {key}")
+            ordered.append(chunks[key])
+
+        futures: list[Any] = []
+        engine = get_engine(error=False)
+        if ordered and engine is None:
+            raise RuntimeError(f"{self.name}: File writing requires an active engine")
+        results = dict(
+            chunks=[],
+            index=0,
+            next_chunk=0,
+            futures=futures,
+            last=False,
+            last_state=None,
+            write_nc_pars=write_nc_pars,
+        )
+        state_offset = 0
+        for index, chunk in enumerate(ordered):
+            results["next_chunk"] = index + 1
+            results["last"] = results["next_chunk"] == n_chunks_states
+            if self.aggregate_states:
+                intervals = (
+                    chunk
+                    if "intervals" in chunk
+                    else self._state_intervals(chunk, state_offset)
+                )
+                self._count_writer._append_intervals(algo, results, intervals)
+            else:
+                states = chunk["coords"][FC.STATE]
+                if not len(states):
+                    raise ValueError(f"{self.name}: Cannot write an empty state chunk")
+                self._count_writer._validate_chunk(chunk, results["last_state"])
+                results["last_state"] = states[-1]
+                results["chunks"].append(chunk)
+                if self._count_writer._ready(results["chunks"]) or results["last"]:
+                    self._count_writer._flush(algo, results)
+            state_offset += (
+                sum(
+                    interval["attrs"]["__interval_n_states"]
+                    for interval in chunk["intervals"]
+                )
+                if "intervals" in chunk
+                else len(chunk["coords"][FC.STATE])
+            )
+
+        if engine is not None:
+            engine.await_results(futures)
+        elif futures:
+            raise RuntimeError(f"{self.name}: File writing requires an active engine")
+        return Output.finalize_results(
+            self, algo, n_chunks_states, n_chunks_targets, collected_results
+        )
 
     def _submit_file(
         self,
@@ -271,6 +495,8 @@ class FarmResultsCountWriter(_ResultsCountWriter, FarmResultsOutput):
     ) -> Any:
         if self.aggregate_states:
             payload = self._file_payload(algo, payload)
+        payload = self._select_result_fields(payload)
+        payload["attrs"]["base_name"] = str(self.base_name)
         return engine.submit(
             _data_to_nc,
             fpath,
@@ -345,14 +571,18 @@ class FarmResultsChunkWriter(FarmResultsOutput):
         Write failures propagate from the worker. Files contain the base name,
         chunk indices and total chunk counts as attributes.
         """
-        # Build this writer's selection independently of in-memory outputs.
-        if mdata.chunki_points != 0:
-            return Output.calculate(
-                self, algo, mdata, fdata, tdata, model_results, chunk_results
-            )
-        payload = self._collect_chunk(algo, mdata, fdata)
+        # Add this writer's fields to the shared farm payload.
+        chunk_results = super().calculate(
+            algo, mdata, fdata, tdata, model_results, chunk_results
+        )
+        if mdata.chunki_points not in (None, 0):
+            return chunk_results
+        payload = chunk_results[self._results_key]
         if self.aggregate_states:
             payload = self._file_payload(algo, payload)
+
+        # Write only this writer's selected fields from the shared payload.
+        payload = self._select_result_fields(payload)
         payload["attrs"].update(
             base_name=str(self.base_name),
             chunki_states=mdata.chunki_states,
@@ -367,68 +597,46 @@ class FarmResultsChunkWriter(FarmResultsOutput):
         fpath = self.get_fpath(f"{self.base_name}_{mdata.chunki_states:06d}.nc")
         options = {"verbosity": algo.verbosity, **self.write_nc_pars}
         _data_to_nc(fpath, payload, *self._metadata(algo), options)
-        return Output.calculate(
-            self, algo, mdata, fdata, tdata, model_results, chunk_results
-        )
+        return chunk_results
 
-    def update_results(
-        self,
-        algo: Algorithm,
-        n_chunks_states: int,
-        n_chunks_targets: int,
-        new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
-    ) -> None:
-        """Leave shared buffers unchanged after worker-local files are written.
-
-        Parameters
-        ----------
-        algo
-            Executing algorithm; unused by this no-op hook.
-        n_chunks_states
-            Total state chunks; unused.
-        n_chunks_targets
-            Total target chunks; unused.
-        new_chunk_results
-            Shared pending results, not consumed by this writer.
-        output_results
-            Run-local results, left unchanged because files were written during
-            ``calculate`` rather than buffered for parent-side assembly.
-        """
-        return Output.update_results(
-            self,
-            algo,
-            n_chunks_states,
-            n_chunks_targets,
-            new_chunk_results,
-            output_results,
-        )
-
-    def finalize_results(
-        self,
-        algo: Algorithm,
-        n_chunks_states: int,
-        n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
-        """Leave public results unchanged after synchronous worker-local writes.
-
-        Parameters
-        ----------
-        algo
-            Executing algorithm; unused by this no-op hook.
-        n_chunks_states
-            Total state chunks; unused.
-        n_chunks_targets
-            Total target chunks; unused.
-        output_results
-            Shared results, left unchanged. This writer has no deferred futures
-            or in-memory farm dataset to finalize.
-        """
-        return Output.finalize_results(
-            self, algo, n_chunks_states, n_chunks_targets, output_results
-        )
+    collect_results = Output.collect_results
+    finalize_results = Output.finalize_results
 
 
-class FarmResultsPeriodWriter(_ResultsPeriodWriter, FarmResultsCountWriter):
+class FarmResultsPeriodWriter(FarmResultsCountWriter):
     """Farm files grouped by calendar day, ISO week, month or year."""
+
+    def __init__(
+        self,
+        base_name: str | Path,
+        *,
+        period: Literal["day", "week", "month", "year"],
+        write_nc_pars: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        base_name
+            File prefix followed by a calendar date or period.
+        period
+            Calendar boundary used to partition files.
+        write_nc_pars
+            Options forwarded to ``foxes.utils.write_nc``.
+        kwargs
+            Field selection, aggregation and path options for
+            ``FarmResultsOutput``.
+        """
+        self.period = period
+        super().__init__(
+            base_name,
+            n_states_per_file=1,
+            write_nc_pars=write_nc_pars,
+            **kwargs,
+        )
+
+    def _make_count_writer(
+        self, base_name: str | Path, n_states_per_file: int
+    ) -> _ResultsCountWriter:
+        """Create the calendar-period interval policy used by this output."""
+        return _ResultsPeriodWriter(self, period=self.period, base_name=base_name)

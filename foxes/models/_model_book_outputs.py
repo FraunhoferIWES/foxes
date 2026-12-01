@@ -33,6 +33,7 @@ def _populate_outputs(book: ModelBook) -> None:
         _farm_variable_sets(),
         (
             fm.outputs.FarmResultsOutput,
+            fm.outputs.FarmResultsWriter,
             fm.outputs.FarmResultsCountWriter,
             fm.outputs.FarmResultsChunkWriter,
             fm.outputs.FarmResultsPeriodWriter,
@@ -44,6 +45,7 @@ def _populate_outputs(book: ModelBook) -> None:
         _point_variable_sets(),
         (
             fm.outputs.PointResultsOutput,
+            fm.outputs.PointResultsWriter,
             fm.outputs.PointResultsCountWriter,
             fm.outputs.PointResultsChunkWriter,
             fm.outputs.PointResultsPeriodWriter,
@@ -235,7 +237,9 @@ def _populate_result_outputs(
     book: ModelBook,
     prefix: str,
     variable_sets: dict[str, list[str] | None],
-    classes: tuple[type[Output], type[Output], type[Output], type[Output]],
+    classes: tuple[
+        type[Output], type[Output], type[Output], type[Output], type[Output]
+    ],
 ) -> None:
     """Populate analogous farm or point collectors and NetCDF writer selectors.
 
@@ -250,7 +254,8 @@ def _populate_result_outputs(
     variable_sets
         Independent named variable selections including ``default`` and ``all``.
     classes
-        Collector, count writer, chunk writer and calendar-period writer classes.
+        Collector, single-file writer, count writer, chunk writer and calendar-period
+        writer classes for the output family.
     """
     spatial_parameter = (
         "aggregate_turbines" if prefix == "farm_results" else "aggregate_points"
@@ -290,17 +295,27 @@ def _populate_result_outputs(
                     if states:
                         stem += "_mean"
                     _populate_result_variant(
-                        book, stem, variable_sets, classes, configuration
+                        book,
+                        stem,
+                        variable_sets,
+                        classes,
+                        configuration,
                     )
 
 
 def _writer_fields(
-    variable_sets: dict[str, list[str] | None], stem: str, selection: str
+    variable_sets: dict[str, list[str] | None],
+    stem: str,
+    selection: str,
+    single_file: bool = False,
 ) -> dict[str, Any]:
     """Select fields and keep different named writer configurations in distinct files."""
+    name = stem.replace("<variables>", selection)
     return {
         "variables": variable_sets[selection],
-        "base_name": stem.replace("<variables>", selection),
+        "file_name" if single_file else "base_name": (
+            f"{name}.nc" if single_file else name
+        ),
     }
 
 
@@ -308,17 +323,23 @@ def _populate_result_variant(
     book: ModelBook,
     stem: str,
     variable_sets: dict[str, list[str] | None],
-    classes: tuple[type[Output], type[Output], type[Output], type[Output]],
+    classes: tuple[
+        type[Output], type[Output], type[Output], type[Output], type[Output]
+    ],
     configuration: dict[str, Any],
 ) -> None:
     """Register every writer policy and collector for one spatial/state/filter variant."""
-    collector, count, chunks, period = classes
-    for output_type, suffix in (
+    collector, single_file_writer, count, chunks, period = classes
+    # Register longer writer suffixes before the shared `_write` suffix.
+    writer_types = [
         (count, "_write_n<n_states_per_file>"),
         (chunks, "_write_chunks"),
         (period, "_write_<period>"),
-        (collector, ""),
-    ):
+        (single_file_writer, "_write"),
+    ]
+    writer_types.append((collector, ""))
+    for output_type, suffix in writer_types:
+        is_single_file_writer = output_type is single_file_writer
         options: dict[str, Any] = {}
         arguments: dict[str, str | None] = {}
         kwargs = dict(configuration)
@@ -326,14 +347,21 @@ def _populate_result_variant(
             options["variables"] = (
                 variable_sets
                 if output_type is collector
-                else partial(_writer_fields, variable_sets, stem)
+                else partial(
+                    _writer_fields,
+                    variable_sets,
+                    stem,
+                    single_file=is_single_file_writer,
+                )
             )
             arguments["variables"] = "variables" if output_type is collector else None
         else:
             kwargs["variables"] = (
                 None if output_type is count else variable_sets["default"]
             )
-            if output_type is not collector:
+            if is_single_file_writer:
+                kwargs["file_name"] = f"{stem}.nc"
+            elif output_type is not collector:
                 kwargs["base_name"] = stem
         if output_type is count:
             options["n_states_per_file"] = int

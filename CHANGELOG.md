@@ -1252,13 +1252,22 @@ This major version introduces the concept of `Engines` which handle the chunking
 ## v1.10.1
 
 - Outputs:
-  - Added `FarmResultsWriter` for a single NetCDF file with native farm,
-    cluster and weighted state aggregation.
+  - Added single-file farm and point result writers, available through the
+    `_write` model-book suffix across their aggregation presets.
   - Folded the single-consumer point/grid helper into `SliceData`, retaining
     shared count and calendar policies for farm and point writers.
+  - Reused supplied target arrays across slice outputs sharing the same
+    `TData`, while preserving output-specific state selections and fields.
 - Bug fixes:
+  - Process outputs: Preserved nested dictionary payloads during serialization,
+    fixing broken process pools when collecting mean flow plots.
   - Output chains: Preserved derived-field aggregation dependencies when
     composing collectors and writers.
+  - Farm results: Allowed selected outputs to keep independent final keys while
+    sharing only their requested chunk fields.
+  - Farm and point result writers: Replaced multiple inheritance with composed
+    count/calendar interval policies while preserving the writer contracts.
+  - Contributor rules: Prohibited multiple inheritance throughout `foxes`.
   - `DatasetStates` and `TKE2TI`: Corrected the isotropic TKE-to-TI
     conversion, which overestimated turbulence intensity by 50% before clipping.
 

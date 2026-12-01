@@ -62,7 +62,7 @@ def _farm_run(output, sizes=(1, 2, 1), indices=None, weights=_WEIGHTS, power=_PO
     """Run prepared farm chunks without relying on scientific models."""
     algo, data = _farm_data(weights, power)
     indices = np.arange(4) if indices is None else np.asarray(indices)
-    results = output.get_initial_output_results(algo)
+    collected = output.get_initial_collected_results(algo)
     start = 0
     for index, size in enumerate(sizes):
         selected = indices[start : start + size]
@@ -96,10 +96,9 @@ def _farm_run(output, sizes=(1, 2, 1), indices=None, weights=_WEIGHTS, power=_PO
         pending = foxes.utils.Dict(
             {key: {(index, 0): payload} for key, payload in calculated.items()}
         )
-        output.update_results(algo, len(sizes), 1, pending, results)
+        output.collect_results(algo, len(sizes), 1, pending, collected)
         start += size
-    output.finalize_results(algo, len(sizes), 1, results)
-    return results, algo
+    return output.finalize_results(algo, len(sizes), 1, collected), algo
 
 
 @pytest.mark.parametrize("aggregate", [None, "wind_farm", "cluster", "all"])
@@ -242,6 +241,43 @@ def test_aggregation_outputs_compose_without_consuming_each_other(tmp_path):
         FC.MEAN_TOTAL_FARM_RESULTS,
     }
     assert results[FC.FARM_RESULTS].sizes[FC.TURBINE] == 3
+
+
+def test_farm_collector_result_name_map_keeps_selections_independent():
+    outputs = OutputList(
+        outputs=[
+            FarmResultsOutput(
+                variables=[variable],
+                aggregate_turbines="all",
+                result_name_map={FC.TOTAL_FARM_RESULTS: key},
+            )
+            for variable, key in [(FV.P, "power"), (FV.AMB_P, "ambient_power")]
+        ]
+    )
+    results, _ = _farm_run(outputs)
+    assert set(results) == {"power", "ambient_power"}
+    assert set(results["power"].data_vars) == {FV.P}
+    assert set(results["ambient_power"].data_vars) == {FV.AMB_P}
+
+
+def test_output_list_result_name_map_renames_multiple_final_keys():
+    # Map two domain result keys independently at the output-chain boundary.
+    output = OutputList(
+        outputs=[
+            FarmResultsOutput(variables=[FV.P]),
+            FarmResultsOutput(variables=[FV.AMB_P], aggregate_turbines="wind_farm"),
+        ],
+        result_name_map={
+            FC.FARM_RESULTS: "turbines",
+            FC.FARMS_RESULTS: "farms",
+        },
+    )
+
+    # Preserve both datasets under their requested names.
+    results, _ = _farm_run(output)
+    assert set(results) == {"turbines", "farms"}
+    assert FV.P in results["turbines"]
+    assert FV.AMB_P in results["farms"]
 
 
 @pytest.mark.parametrize(
@@ -800,7 +836,8 @@ def test_preset_mutation_updates_state_weight_requirements(prefix, parameter):
         if prefix == "farm_results"
         else FC.MEAN_TOTAL_POINT_RESULTS
     )
-    assert output._public_key == expected
+    result_key = output._results_key if prefix == "farm_results" else output._public_key
+    assert result_key == expected
     assert FV.WEIGHT in (
         output.fdata_variables if prefix == "farm_results" else output.tdata_variables
     )

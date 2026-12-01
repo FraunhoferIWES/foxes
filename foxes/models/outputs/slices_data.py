@@ -83,7 +83,10 @@ class SlicesData(SliceData):
         loaded_data["extra_data"][self._grid_key] = translated
 
     def format_payload(
-        self, algo: Algorithm, payload: dict[str, Any], output_results: Dict[str, Any]
+        self,
+        algo: Algorithm,
+        payload: dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> xr.Dataset:
         """Combine configured planes and write the resulting dataset once.
 
@@ -94,7 +97,7 @@ class SlicesData(SliceData):
         payload
             Combined field arrays and point coordinates, ordered by configured
             plane position. No nested scientific calculations are launched.
-        output_results
+        collected_results
             Run-local results containing private formatting and writing options.
 
         Returns
@@ -114,11 +117,11 @@ class SlicesData(SliceData):
                 "points": payload["points"][:, selection],
                 "values": {v: d[:, selection] for v, d in payload["values"].items()},
             }
-            datasets.append(self._format_data(selected, output_results))
+            datasets.append(self._format_data(selected, collected_results))
 
         normal = next(axis for axis in "xyz" if axis not in self.plane)
-        normal_name = output_results[self.var("label_map")].get(normal, normal)
-        normal_scale = output_results[self.var("normalize")].get(normal, 1)
+        normal_name = collected_results[self.var("label_map")].get(normal, normal)
+        normal_scale = collected_results[self.var("normalize")].get(normal, 1)
         result = xr.concat(
             datasets,
             xr.IndexVariable(
@@ -131,7 +134,7 @@ class SlicesData(SliceData):
 
         if self.to_file is not None:
             self._write_data(
-                result, algo.verbosity, output_results[self.var("write_pars")]
+                result, algo.verbosity, collected_results[self.var("write_pars")]
             )
 
         return result

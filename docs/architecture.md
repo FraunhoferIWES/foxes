@@ -603,12 +603,13 @@ by a post-processing evaluation step. See
 The implemented farm family is:
 
 - `FarmResultsOutput`: retain ordered chunks and construct one dataset under
-	the `FC` result key for its grouping and state reduction, preserving retained
-	coordinates and optional names.
+  the fixed `FC` result key for its grouping and state reduction, preserving
+  retained coordinates and optional names. Shared chunk payloads merge selected
+  fields; `result_name_map` changes final keys without changing intermediate keys.
 - `FarmResultsWriter`: reuse farm collection and aggregation, then write one
 	NetCDF file with exactly the configured `file_name` during parent finalization.
-	Its private keys allow matching collectors and multiple writers to coexist;
-	it returns no dataset. Constructor-only configuration adds no preset suffix.
+	It shares the fixed farm result key with collectors and other farm writers,
+	but returns no dataset. The `_write` model-book suffix selects this writer.
 	Unreduced runs retain selected histories; state means keep sufficient statistics.
 - `FarmResultsChunkWriter`: write one file in each state-chunk worker.
 - `FarmResultsCountWriter`: buffer ordered chunks and write fixed-size state
@@ -616,33 +617,36 @@ The implemented farm family is:
 - `FarmResultsPeriodWriter`: buffer chronological datetime states and write
 	calendar days, Monday-based ISO weeks, months or years.
 
-Writers select their own fields. Buffered writers use model-private keys so
-they can run before or after a dataset collector without consuming its result.
-Without aggregation, farm fields keep state/turbine dimensions during chunk
-processing; uniform weights become state-only only at dataset creation.
+Writers select their own fields. Farm writers share the fixed farm payload;
+point writers use model-private keys. Without aggregation, farm fields keep
+state/turbine dimensions during chunk processing; uniform weights become
+state-only only at dataset creation.
 Writer options and standard path transformations apply to every file. Count
 limits must be positive integers; period states must be chronological datetime
 values without `NaT`. See [ADR-0010](adr/0010-chunk-based-farm-outputs.md).
-The shared count and calendar policy classes remain because both farm and point
-writers use them. Single-consumer output helper classes are folded into their
-owning concrete output. See
+Farm and point output classes use single inheritance. Count and calendar
+interval behavior is shared through composition. Single-consumer output helper
+classes are folded into their owning concrete output. See
 [ADR-0046](adr/0046-single-file-farm-writer-and-slice-ownership.md).
 
-The analogous point family is `PointResultsOutput`,
-`PointResultsChunkWriter`, `PointResultsCountWriter` and
-`PointResultsPeriodWriter`. The engine alone defines state/target chunks;
-`calculate()` consumes the supplied `TData`, never generates or rechunks points.
-Chunk writers write each tile on its worker, with both engine indices in the
-filename. Count/calendar writers assemble complete target slabs in run-local
-buffers before applying the shared state-interval policy. Unaggregated files preserve
-`(state, target, target_point)` fields and dynamic geometry, including all
-target points. Only algorithm-returned point datasets select target point zero
-and rename `target` to `point`.
+The analogous point family also includes `PointResultsWriter`, which assembles
+the selected point dataset and writes one exact-name file during parent
+finalization. It uses a model-private collection key and returns no dataset.
+The `_write` model-book suffix selects it for every point aggregation preset.
+`PointResultsOutput`, `PointResultsChunkWriter`, `PointResultsCountWriter` and
+`PointResultsPeriodWriter` complete the family. The engine alone defines
+state/target chunks; `calculate()` consumes the supplied `TData`, never generates
+or rechunks points. Chunk writers write each tile on its worker, with both engine
+indices in the filename. Count/calendar writers assemble complete target slabs
+in run-local buffers before applying the shared state-interval policy.
+Unaggregated files preserve `(state, target, target_point)` fields and dynamic
+geometry, including all target points. Only algorithm-returned point datasets
+select target point zero and rename `target` to `point`.
 
 The point model-book family mirrors farm selectors, including ambient/waked
-filtering and count/chunk/day/week/month/year writers. Its separate variable
-dictionary provides `default` (WS, WD, TI, RHO, their ambient counterparts and
-weights) and `all`. `point_results` now uses `default`; choose
+filtering and single-file, count/chunk/day/week/month/year writers. Its separate
+variable dictionary provides `default` (WS, WD, TI, RHO, their ambient
+counterparts and weights) and `all`. `point_results` now uses `default`; choose
 `point_results_all` for additional calculated or precomputed fields. See
 [ADR-0026](adr/0026-analogous-point-result-outputs.md).
 Sequential's internal point collection explicitly retains all calculated fields,
@@ -992,9 +996,16 @@ subprocess.
   `-nf` omits image-only scientific work while retaining numerical outputs.
   See [ADR-0037](adr/0037-keyed-example-outputs.md).
 
-- Collector result keys are fixed by domain, spatial grouping and state
-  reduction. Farm and point totals have distinct keys; duplicates are rejected.
-  See [ADR-0036](adr/0036-domain-total-keys.md).
+- Collector result keys default to domain, spatial grouping and state reduction.
+  `result_name_map` can rename finalized results while intermediate keys remain
+  fixed; duplicate final keys are rejected. Farm and point totals have distinct
+  defaults. See [ADR-0036](adr/0036-domain-total-keys.md).
+
+- Slice outputs receiving the same `TData` object share raw coordinates and
+  fields through `FC.SLICE_RESULTS`. Each output retains a private
+  `Model.var()` chunk payload, so state selection and final field filtering
+  remain independent; matching weighted mean fields are reused. Outputs that
+  calculate separate grids do not share their point-calculation payloads.
 
 - Development closure includes an explicit coding-style review of changed code,
   separate from automated linting and formatting, with its result in the

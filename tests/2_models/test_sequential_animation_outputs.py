@@ -242,13 +242,13 @@ def test_empty_sequential_selection_still_uses_output_lifecycle(tmp_path, monkey
         out_dir=tmp_path, states_isel=[], grid_pars={"n_img_points": (2, 2)}
     )
     plugin = foxes.models.seq_plugins.SeqAnimationOutputPlugin([output])
-    update, finalize = output.update_results, output.finalize_results
+    collect, finalize = output.collect_results, output.finalize_results
     calls = []
 
-    def update_results(*args):
+    def collect_results(*args):
         assert output.running
         calls.append("update")
-        return update(*args)
+        return collect(*args)
 
     def finalize_results(*args):
         assert output.running
@@ -257,7 +257,7 @@ def test_empty_sequential_selection_still_uses_output_lifecycle(tmp_path, monkey
         assert args[-1] == {}
         return result
 
-    monkeypatch.setattr(output, "update_results", update_results)
+    monkeypatch.setattr(output, "collect_results", collect_results)
     monkeypatch.setattr(output, "finalize_results", finalize_results)
     with foxes.Engine.new("single", chunk_size_points=2, verbosity=0):
         list(_algorithm(plugin))

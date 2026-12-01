@@ -99,10 +99,10 @@ class _FinalIterationAnimation(FlowAnimation):
         assert algo.final_iteration and self.running
         return super().calculate(algo, *args, **kwargs)
 
-    def update_results(self, algo, *args, **kwargs):
+    def collect_results(self, algo, *args, **kwargs):
         # Intermediate convergence payloads must never reach requested outputs.
         assert algo.final_iteration and self.running
-        return super().update_results(algo, *args, **kwargs)
+        return super().collect_results(algo, *args, **kwargs)
 
     def finalize_results(self, algo, *args, **kwargs):
         # Render only the final, fully assembled result.
@@ -340,7 +340,7 @@ def test_target_tiles_are_copied_buffered_and_combined(tmp_path, monkeypatch):
     # Existing targets never trigger a second scientific calculation.
     output = _initialize_output(FlowAnimation(out_dir=tmp_path))
     monkeypatch.setattr(FlowAnimation, "_calculate_grid", _unexpected_grid)
-    calls, results = [], output.get_initial_output_results(None)
+    calls, results = [], output.get_initial_collected_results(None)
     monkeypatch.setattr(
         output,
         "_render",
@@ -358,7 +358,7 @@ def test_target_tiles_are_copied_buffered_and_combined(tmp_path, monkeypatch):
         pending = Dict(
             {output._result_key: {key: chunk[output._result_key]}, "other": 1}
         )
-        output.update_results(None, 2, 2, pending, results)
+        output.collect_results(None, 2, 2, pending, results)
         assert pending == {"other": 1}
         assert not calls
     results["collector"] = "untouched"
@@ -552,7 +552,7 @@ def test_multiple_outputs_have_private_buffers(tmp_path):
     assert first._result_key != second._result_key
     pending = Dict({first._result_key: {(0, 0): {}}, second._result_key: {(0, 0): {}}})
     results = Dict()
-    first.update_results(None, 1, 1, pending, results)
+    first.collect_results(None, 1, 1, pending, results)
     assert set(pending) == {second._result_key}
     assert set(results) == {first._result_key}
 
@@ -685,7 +685,7 @@ def test_missing_tiles_are_rejected(tmp_path):
     output = _initialize_output(FlowAnimation(out_dir=tmp_path))
     md, fd, td = _target_chunk(output, 0, 0)
     chunk = output.calculate(None, md, fd, td, {})[output._result_key]
-    results = output.get_initial_output_results(None)
+    results = output.get_initial_collected_results(None)
     results[output._result_key] = {(0, 0): chunk}
     with pytest.raises(ValueError, match="Missing slice chunks"):
         output.finalize_results(None, 1, 2, results)

@@ -119,8 +119,9 @@ Each output names its own initial-result entries with `output.var(...)`, such as
 There is no shared attribute registry or ownership bundle. Finalization consumes
 these private keys rather than exposing them as public results.
 
-`FC.FARM_RESULTS` names the unaggregated in-memory farm dataset. Buffered writers
-use `model.var(FC.FARM_RESULTS)` as their private result key. A writer's file
+`FC.FARM_RESULTS` names the unaggregated in-memory farm dataset and the shared
+intermediate payload key used by farm collectors and writers. Point writers use
+`model.var(FC.POINT_RESULTS)` for private interval buffers. A writer's file
 `index` is distinct from the engine's `chunki_states`: count/period intervals
 can span chunks or split a single chunk.
 
@@ -167,11 +168,13 @@ These keys are distinct from `*_results_all`, which
 selects available fields without grouping.
 Writers inherit the domain-specific options. See
 [ADR-0027](adr/0027-domain-result-aggregation.md).
-`FarmResultsWriter(file_name=...)` writes one farm dataset with exactly the
-configured filename and no interval suffix. It uses private collection/result
-keys, so it composes with matching collectors and other single-file writers
-without exposing a dataset result of its own. It is selected by constructor,
-not by an additional model-book factory suffix.
+`FarmResultsWriter(file_name=...)` and `PointResultsWriter(file_name=...)` write
+one dataset with exactly the configured filename and no interval suffix. They
+expose no dataset result of their own. The farm writer reuses the shared farm
+payload; the point writer uses an output-private collection key.
+`PointResultsWriter` retains every target-point position for unaggregated point
+results. Both are selected by constructor or by the model-book `_write` suffix,
+which writes `<stem>.nc`.
 
 Model-book families imply named turbine grouping: `farms_results` selects
 `aggregate_turbines="wind_farm"` and `cluster_results` selects
@@ -181,7 +184,8 @@ dataset keys are determined by aggregation rather than field/filter presets.
 
 Every collector and count/chunk/calendar writer supports the ordered components
 `<family>[_amb|_waked][_<variables>][_aggregate_all][_mean]`, followed for writers
-by `_write_n<count>`, `_write_chunks` or `_write_<period>`. Families are
+by `_write_n<count>`, `_write_chunks` or `_write_<period>`. Farm and point
+families also support `_write` for single-file writers. Families are
 `farm_results`, `farms_results`, `cluster_results`, `total_results` and
 `point_results`; `_aggregate_all` applies only to `point_results`. Named fields
 include domain `default`/`all` sets and farm sets such as `analysis`. For example,
@@ -341,6 +345,8 @@ Adopted slice outputs use `plane` for the constructor choice `"xy"`, `"xz"` or
 requested coordinates, while `get_calc_points(algo)` exposes initialized points
 without retaining their arrays on the output. `result_name` names a composed
 output's returned value; private chunk-buffer keys use `Model.var()`.
+`FC.SLICE_RESULTS` identifies shared raw chunk data when slice outputs receive
+the same `TData` object; it is not a finalized result key.
 The algorithm selector remains `outputs`, accepting names, instances and lists.
 Public point results retain `FV.X`, `FV.Y` and `FV.H` coordinate fields for
 precomputed reuse. NumPy slices use `(a, b, variable)` or

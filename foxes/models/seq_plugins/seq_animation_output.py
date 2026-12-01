@@ -206,12 +206,12 @@ class SeqAnimationOutputPlugin(SequentialPlugin):
                     c is None or c == index or c == (index, 0) for c in output.chunks
                 )
             }
-            results = output.get_initial_output_results(algo)
+            results = output.get_initial_collected_results(algo)
             results[output.var("extra_generators")] = generators
             stash: dict[str, dict[str, Any]] = {}
             try:
                 output.set_running(algo, stash)
-                output.update_results(
+                output.collect_results(
                     algo, count, 1, Dict({output._result_key: pending}), results
                 )
                 output.finalize_results(algo, count, 1, results)

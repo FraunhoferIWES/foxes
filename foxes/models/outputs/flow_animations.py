@@ -131,7 +131,7 @@ class FlowAnimation(SliceData):
         self.layout_pars = layout_pars
         self.verbosity = verbosity
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -159,7 +159,7 @@ class FlowAnimation(SliceData):
         output_results
             Slice inputs extended with private plot and layout options.
         """
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(
@@ -286,8 +286,8 @@ class FlowAnimation(SliceData):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Combine target tiles and state chunks, then save one file per variable.
 
         Parameters
@@ -298,7 +298,7 @@ class FlowAnimation(SliceData):
             Total state chunks.
         n_chunks_targets
             Total target chunks.
-        output_results
+        collected_results
             Run-local buffers; the private buffer is removed after successful
             writing. Other outputs' results remain untouched.
 
@@ -307,7 +307,7 @@ class FlowAnimation(SliceData):
         ValueError
             If selected chunks are absent or target-tile states disagree.
         """
-        chunks = output_results.get(self._result_key, {})
+        chunks = collected_results.pop(self._result_key, {})
         chunks = self._selected_chunks(chunks, n_chunks_states, n_chunks_targets)
 
         # Assemble already selected numerical frames before rendering once.
@@ -316,21 +316,21 @@ class FlowAnimation(SliceData):
             self._render(
                 algo,
                 payload,
-                output_results,
-                output_results.get(self.var("extra_generators"), ()),
+                collected_results,
+                collected_results.get(self.var("extra_generators"), ()),
             )
-        output_results.pop(self._result_key, None)
 
         # Consume inherited slice inputs and animation-specific render inputs.
-        output_results.pop(self.var("write_pars"))
-        output_results.pop(self.var("normalize"))
-        output_results.pop(self.var("normalize_v"))
-        output_results.pop(self.var("label_map"))
-        output_results.pop(self.var("vmin"))
-        output_results.pop(self.var("vmax"))
-        output_results.pop(self.var("plot_pars"))
-        output_results.pop(self.var("layout_pars"))
-        output_results.pop(self.var("extra_generators"), None)
+        collected_results.pop(self.var("write_pars"))
+        collected_results.pop(self.var("normalize"))
+        collected_results.pop(self.var("normalize_v"))
+        collected_results.pop(self.var("label_map"))
+        collected_results.pop(self.var("vmin"))
+        collected_results.pop(self.var("vmax"))
+        collected_results.pop(self.var("plot_pars"))
+        collected_results.pop(self.var("layout_pars"))
+        collected_results.pop(self.var("extra_generators"), None)
+        return Dict(_name="output_results")
 
     def _render(
         self,
@@ -537,7 +537,7 @@ class FlowTurbineAnimation(FlowAnimation):
         self.turbine_variable = turbine_variable
         self.ref_xy = ref_xy
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -565,7 +565,7 @@ class FlowTurbineAnimation(FlowAnimation):
         output_results
             Flow inputs extended with the private, immutable panel selections.
         """
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(
@@ -639,8 +639,8 @@ class FlowTurbineAnimation(FlowAnimation):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Render flow and turbine panels, then consume private panel inputs.
 
         Parameters
@@ -651,14 +651,15 @@ class FlowTurbineAnimation(FlowAnimation):
             Total state chunks.
         n_chunks_targets
             Total target chunks.
-        output_results
+        collected_results
             Run-local numerical buffers and private rendering inputs.
         """
-        super().finalize_results(
-            algo, n_chunks_states, n_chunks_targets, output_results
+        results = super().finalize_results(
+            algo, n_chunks_states, n_chunks_targets, collected_results
         )
-        output_results.pop(self.var("_turbines"))
-        output_results.pop(self.var("_ref_xy"))
+        collected_results.pop(self.var("_turbines"))
+        collected_results.pop(self.var("_ref_xy"))
+        return results
 
     def initialize(
         self,

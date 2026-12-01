@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from xarray import Dataset
 
@@ -33,7 +33,171 @@ def _point_data_to_nc(
     write_nc(ds=dataset, fpath=fpath, **write_nc_pars)
 
 
-class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
+class PointResultsWriter(PointResultsOutput):
+    """Selected point results written to one NetCDF file.
+
+    The writer assembles the same dataset as ``PointResultsOutput`` and writes it
+    during parent-side finalization. Unaggregated results retain every target
+    point. Its output-private collection key keeps its chunks independent from
+    point collectors, and file-writing errors propagate to the caller.
+    """
+
+    def __init__(
+        self,
+        file_name: str | Path,
+        write_nc_pars: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        file_name
+            Destination filename, resolved through the output path options.
+            No chunk index or calendar suffix is appended.
+        write_nc_pars
+            Options forwarded to ``foxes.utils.write_nc``. Verbosity inherits
+            the executing algorithm unless explicitly overridden.
+        kwargs
+            Field selection, metadata, ``aggregate_points``,
+            ``aggregate_states`` and path options for ``PointResultsOutput``.
+        """
+        # Retain file options before configuring the inherited collector.
+        self.file_name = file_name
+        self.write_nc_pars = {} if write_nc_pars is None else dict(write_nc_pars)
+        super().__init__(**kwargs)
+
+    @property
+    def _collection_key(self) -> str:
+        """Keep this writer's chunks separate from point collectors."""
+        return self.var(FC.POINT_RESULTS)
+
+    def get_initial_collected_results(
+        self,
+        algo: Algorithm,
+        model_data: Dataset | None = None,
+        farm_data: Dataset | None = None,
+        point_data: Dataset | None = None,
+        extra_data: dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
+        """Retain NetCDF options for parent-side finalization.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        model_data
+            Initial model dataset passed to the base output hook.
+        farm_data
+            Initial farm fields.
+        point_data
+            Initial target dataset.
+        extra_data
+            Additional non-array calculation inputs.
+
+        Returns
+        -------
+        output_results
+            Run-local results containing this writer's NetCDF options.
+        """
+        # Keep write options in run-local results for parent-side finalization.
+        results = super().get_initial_collected_results(
+            algo, model_data, farm_data, point_data, extra_data
+        )
+        dict.update(results, {self.var("write_nc_pars"): self.write_nc_pars})
+        return results
+
+    def set_running(
+        self,
+        algo: Algorithm,
+        data_stash: dict[str, dict[str, Any]] | None,
+        sel: dict[str, Any] | None = None,
+        verbosity: int = 0,
+    ) -> None:
+        """Move parent-only NetCDF options into the lifecycle stash.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data_stash
+            Lifecycle storage preserving writer options, or ``None``.
+        sel
+            Selected states for this calculation.
+        verbosity
+            Lifecycle reporting level.
+        """
+        # Keep NetCDF options off the output while workers run.
+        super().set_running(algo, data_stash, sel, verbosity)
+        if data_stash is not None:
+            data_stash[self.name]["write_nc_pars"] = self.write_nc_pars
+        del self.write_nc_pars
+
+    def unset_running(
+        self,
+        algo: Algorithm,
+        data_stash: dict[str, dict[str, Any]] | None,
+        sel: dict[str, Any] | None = None,
+        verbosity: int = 0,
+    ) -> None:
+        """Restore NetCDF options after execution, including failed writes.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data_stash
+            Lifecycle storage containing the original writer options, or
+            ``None``.
+        sel
+            Selected states for this calculation.
+        verbosity
+            Lifecycle reporting level.
+        """
+        # Restore the original options after execution.
+        super().unset_running(algo, data_stash, sel, verbosity)
+        if data_stash is not None:
+            self.write_nc_pars = data_stash[self.name].pop("write_nc_pars")
+
+    def finalize_results(
+        self,
+        algo: Algorithm,
+        n_chunks_states: int,
+        n_chunks_targets: int,
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Write the assembled point dataset and consume this writer's results.
+
+        Parameters
+        ----------
+        algo
+            Algorithm supplying default writing verbosity.
+        n_chunks_states
+            Total state chunks assembled by the inherited collector.
+        n_chunks_targets
+            Total target chunks assembled by the inherited collector.
+        collected_results
+            Run-local results. This writer removes its private options and
+            dataset while leaving other outputs unchanged.
+
+        Returns
+        -------
+        output_results
+            Results from other outputs; this writer returns no dataset.
+        """
+        # Assemble the selected result and write it once on the parent.
+        results = super().finalize_results(
+            algo, n_chunks_states, n_chunks_targets, collected_results
+        )
+        options = {
+            "verbosity": algo.verbosity,
+            **collected_results.pop(self.var("write_nc_pars")),
+        }
+        data = results.pop(self._public_key)
+        write_nc(ds=data, fpath=self.get_fpath(self.file_name), **options)
+        return results
+
+
+class PointResultsCountWriter(PointResultsOutput):
     """Point files with a fixed state limit, containing every engine target tile.
 
     Unaggregated files retain ``(state, target, target_point)`` coordinates and fields,
@@ -69,10 +233,103 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
             Field selection, ``aggregate_points``, ``aggregate_states`` and
             path options for ``PointResultsOutput``.
         """
-        super().__init__(
-            base_name, n_states_per_file, write_nc_pars=write_nc_pars, **kwargs
-        )
+        self.base_name = base_name
+        self.n_states_per_file = n_states_per_file
+        self.write_nc_pars = {} if write_nc_pars is None else dict(write_nc_pars)
+        super().__init__(**kwargs)
+        self._count_writer = self._make_count_writer(base_name, n_states_per_file)
         self._tiles_key = self.var("point_tiles")
+
+    def _make_count_writer(
+        self, base_name: str | Path, n_states_per_file: int
+    ) -> _ResultsCountWriter:
+        """Create the count-interval policy used by this output."""
+        return _ResultsCountWriter(self, base_name, n_states_per_file)
+
+    @property
+    def _result_key(self) -> str:
+        """Return the private point payload key."""
+        return self.var(self._RESULTS)
+
+    def get_initial_collected_results(
+        self,
+        algo: Algorithm,
+        model_data: Dataset | None = None,
+        farm_data: Dataset | None = None,
+        point_data: Dataset | None = None,
+        extra_data: dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
+        """Store file options in the parent-owned results mapping.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        model_data
+            Initial model data passed to the base output hook.
+        farm_data
+            Initial farm data passed to the base output hook.
+        point_data
+            Initial target data.
+        extra_data
+            Additional non-array calculation inputs.
+
+        Returns
+        -------
+        collected_results
+            Initial collected results with this writer's NetCDF options.
+        """
+        results = super().get_initial_collected_results(
+            algo, model_data, farm_data, point_data, extra_data
+        )
+        self._count_writer.add_initial_collected_results(results)
+        return results
+
+    def set_running(
+        self,
+        algo: Algorithm,
+        data_stash: dict[str, dict[str, Any]] | None,
+        sel: dict[str, Any] | None = None,
+        verbosity: int = 0,
+    ) -> None:
+        """Move file options off the output while workers execute.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data_stash
+            Lifecycle storage, or ``None`` to retain model state.
+        sel
+            Selected states for this calculation, if any.
+        verbosity
+            Lifecycle reporting level.
+        """
+        super().set_running(algo, data_stash, sel, verbosity)
+        self._count_writer.set_running(data_stash)
+
+    def unset_running(
+        self,
+        algo: Algorithm,
+        data_stash: dict[str, dict[str, Any]] | None,
+        sel: dict[str, Any] | None = None,
+        verbosity: int = 0,
+    ) -> None:
+        """Restore file options after workers finish.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data_stash
+            Lifecycle storage containing this writer's options.
+        sel
+            Selected states for this calculation, if any.
+        verbosity
+            Lifecycle reporting level.
+        """
+        super().unset_running(algo, data_stash, sel, verbosity)
+        self._count_writer.unset_running(data_stash)
 
     def calculate(  # type: ignore[override]
         self,
@@ -120,7 +377,7 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
             payload = self._as_result_data({(0, 0): raw}, 1, 1)
             payload["attrs"]["base_name"] = str(self.base_name)
             results[self._result_key] = (
-                self._state_intervals(mdata, payload)
+                self._count_writer._state_intervals(mdata, payload)
                 if self.aggregate_states
                 else _point_spatial_statistics(payload)
             )
@@ -151,13 +408,13 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
         payload["attrs"]["base_name"] = str(self.base_name)
         return payload
 
-    def update_results(
+    def collect_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
         """Join complete target slabs before applying the shared interval policy.
 
@@ -171,7 +428,7 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
             Total engine target chunks per state slab.
         new_chunk_results
             Pending engine chunks under this writer's private key.
-        output_results
+        collected_results
             Run-local target tiles, interval buffers and write futures.
 
         Raises
@@ -179,8 +436,8 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
         ValueError
             If a target chunk is duplicated or its indices are invalid.
         """
-        tiles = output_results.setdefault(self._tiles_key, {})
-        state = output_results.get(self._result_key, {}).get("next_chunk", 0)
+        tiles = collected_results.setdefault(self._tiles_key, {})
+        state = collected_results.get(self._result_key, {}).get("next_chunk", 0)
         for key, payload in new_chunk_results.pop(self._result_key, {}).items():
             if (
                 key in tiles
@@ -198,12 +455,12 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
             blocks = [tiles.pop((state, target)) for target in range(n_chunks_targets)]
             slabs[(state, 0)] = self._join_target_blocks(blocks)
             state += 1
-        super().update_results(
+        self._count_writer.collect_results(
             algo,
             n_chunks_states,
             n_chunks_targets,
             Dict({self._result_key: slabs}),
-            output_results,
+            collected_results,
         )
 
     def finalize_results(
@@ -211,8 +468,8 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Reject incomplete target slabs, then await writes and remove buffers.
 
         Parameters
@@ -223,7 +480,7 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
             Expected engine state chunks.
         n_chunks_targets
             Expected engine target chunks.
-        output_results
+        collected_results
             Shared results, retaining only unrelated outputs after success.
 
         Raises
@@ -231,11 +488,12 @@ class PointResultsCountWriter(_ResultsCountWriter, PointResultsOutput):
         ValueError
             If any target slab or state chunk is incomplete.
         """
-        if output_results.pop(self._tiles_key, {}):
-            output_results.pop(self.var("write_nc_pars"))
+        if collected_results.pop(self._tiles_key, {}):
+            collected_results.pop(self.var("write_nc_pars"))
             raise ValueError(f"{self.name}: Missing point result chunks")
-        super().finalize_results(
-            algo, n_chunks_states, n_chunks_targets, output_results
+        self._count_writer.finalize_results(n_chunks_states, collected_results)
+        return Output.finalize_results(
+            self, algo, n_chunks_states, n_chunks_targets, collected_results
         )
 
     def _submit_file(
@@ -351,14 +609,49 @@ class PointResultsChunkWriter(PointResultsOutput):
             self, algo, mdata, fdata, tdata, model_results, chunk_results
         )
 
-    update_results = Output.update_results
+    collect_results = Output.collect_results
     finalize_results = Output.finalize_results
 
 
-class PointResultsPeriodWriter(_ResultsPeriodWriter, PointResultsCountWriter):
+class PointResultsPeriodWriter(PointResultsCountWriter):
     """Point files grouped by calendar day, ISO week, month or year.
 
     Each file contains every target tile for its states, preserving all target
     points and state-dependent geometry. Chronology and filenames follow the
     same calendar policy as farm-result writers.
     """
+
+    def __init__(
+        self,
+        base_name: str | Path,
+        *,
+        period: Literal["day", "week", "month", "year"],
+        write_nc_pars: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        base_name
+            File prefix followed by a calendar date or period.
+        period
+            Calendar boundary used to partition files.
+        write_nc_pars
+            Options forwarded to ``foxes.utils.write_nc``.
+        kwargs
+            Field selection, aggregation and path options for
+            ``PointResultsOutput``.
+        """
+        self.period = period
+        super().__init__(
+            base_name,
+            n_states_per_file=1,
+            write_nc_pars=write_nc_pars,
+            **kwargs,
+        )
+
+    def _make_count_writer(
+        self, base_name: str | Path, n_states_per_file: int
+    ) -> _ResultsCountWriter:
+        """Create the calendar-period interval policy used by this output."""
+        return _ResultsPeriodWriter(self, period=self.period, base_name=base_name)

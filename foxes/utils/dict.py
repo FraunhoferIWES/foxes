@@ -2,13 +2,18 @@ from __future__ import annotations
 
 from yaml import safe_load
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, SupportsIndex, TypeVar, cast
 
 from .exec_python import eval_dict_values
 
 
 K = TypeVar("K")
 V = TypeVar("V")
+
+
+def _new_dict(cls: type[Dict[Any, Any]]) -> Dict[Any, Any]:
+    """Create an empty instance before restoring its serialized state."""
+    return dict.__new__(cls)
 
 
 class Dict(dict[K, V]):
@@ -30,6 +35,16 @@ class Dict(dict[K, V]):
         super().__init__()
         self._name = _name if _name is not None else type(self).__name__
         self.update(*args, **kwargs)
+
+    def __reduce_ex__(self, protocol: SupportsIndex) -> Any:
+        # Restore attributes and entries together after pickle memoizes the object.
+        return _new_dict, (type(self),), (self.__dict__, dict(self))
+
+    def __setstate__(self, state: tuple[dict[str, Any], dict[K, V]]) -> None:
+        # Keep raw nested mappings and aliases intact during reconstruction.
+        attributes, entries = state
+        self.__dict__.update(attributes)
+        dict.update(self, entries)
 
     @property
     def name(self) -> str:

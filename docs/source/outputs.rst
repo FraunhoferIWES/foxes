@@ -115,7 +115,8 @@ The writer creates exactly the configured filename during finalization and
 returns no dataset. Compose it with ``FarmResultsOutput`` when both a file and
 an in-memory dataset are needed. Unreduced writing retains the selected
 state/turbine histories until finalization; state aggregation retains compact
-weighted statistics. This writer is configured directly through its constructor.
+weighted statistics. Use ``farm_results_P_write`` to select the same writer
+through the model book; its file is named ``farm_results_P.nc``.
 
 .. _point-result-outputs:
 
@@ -140,7 +141,9 @@ to collect flow fields at supplied coordinates:
         )
 
 The result has dimensions ``(state, point)`` and preserves the supplied point
-order.
+order. Use ``PointResultsWriter`` to write a point-result dataset to one
+NetCDF file. It supports point and weighted-state aggregation and retains every
+target-point position for unaggregated results. The writer returns no dataset.
 
 .. _output-files-and-figures:
 
@@ -150,8 +153,8 @@ Other output classes
 The :doc:`output model API <_autoapi/foxes/models/outputs/index>` documents
 constructor options for the other output classes:
 
-* ``FarmResultsWriter`` writes one complete farm result file.
-  ``FarmResultsCountWriter``, ``FarmResultsChunkWriter`` and
+* ``FarmResultsWriter`` and ``PointResultsWriter`` write one complete result
+  dataset per file. ``FarmResultsCountWriter``, ``FarmResultsChunkWriter`` and
   ``FarmResultsPeriodWriter`` write farm results; ``PointResultsCountWriter``,
   ``PointResultsChunkWriter`` and ``PointResultsPeriodWriter`` write point
   results.
@@ -279,6 +282,8 @@ Writing results
 
 Append a writer suffix to a farm- or point-result entry to write NetCDF files:
 
+* ``_write`` writes the complete selected result to one file, for example
+  ``farm_results_P_write`` or ``point_results_write``.
 * ``_write_n<count>`` writes a file for every ``count`` states, e.g.
   ``farm_results_P_write_n100``.
 * ``_write_chunks`` writes one file per calculation chunk.

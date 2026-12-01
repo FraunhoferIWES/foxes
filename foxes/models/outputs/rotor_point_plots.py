@@ -54,7 +54,7 @@ class RotorPointPlot(DatasetOutput):
         self.to_file = to_file
         self.write_pars = {} if write_pars is None else dict(write_pars)
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -83,7 +83,7 @@ class RotorPointPlot(DatasetOutput):
             Run-local results containing this plot's private options, each
             referencing its original configuration object.
         """
-        output_results = super().get_initial_output_results(
+        output_results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
 

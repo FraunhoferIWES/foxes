@@ -299,7 +299,7 @@ class _SeededOutput(Output):
         self.initial_results = Dict(seed=self.payload, chunks=0)
         self.failure = failure
 
-    def get_initial_output_results(self, algo, **kwargs):
+    def get_initial_collected_results(self, algo, **kwargs):
         assert self.initialized and not self.running
         return self.initial_results
 
@@ -325,19 +325,34 @@ class _SeededOutput(Output):
         results["seeded_chunks"] = 1
         return results
 
-    def update_results(
-        self, algo, n_chunks_states, n_chunks_targets, new_chunk_results, output_results
+    def collect_results(
+        self,
+        algo,
+        n_chunks_states,
+        n_chunks_targets,
+        new_chunk_results,
+        collected_results,
     ):
-        output_results["chunks"] += sum(new_chunk_results.pop("seeded_chunks").values())
+        collected_results["chunks"] += sum(
+            new_chunk_results.pop("seeded_chunks").values()
+        )
 
-    def finalize_results(self, algo, n_chunks_states, n_chunks_targets, output_results):
+    def finalize_results(
+        self, algo, n_chunks_states, n_chunks_targets, collected_results
+    ):
         assert (
             self.running
-            and output_results["chunks"] == n_chunks_states * n_chunks_targets
+            and collected_results["chunks"] == n_chunks_states * n_chunks_targets
         )
         if self.failure == "finalize":
             raise ValueError("synthetic finalize failure")
-        output_results["finalized"] = True
+        if "check_options" in collected_results:
+            collected_results["check_options"](collected_results["options"])
+        return Dict(
+            seed=collected_results["seed"],
+            chunks=collected_results["chunks"],
+            finalized=True,
+        )
 
 
 @pytest.mark.parametrize(
@@ -355,8 +370,8 @@ def test_initial_results_survive_collection_and_delegation(tmp_path, backend, co
     assert results["seed"] is payload
     assert results["finalized"] and results["chunks"] > 0
     assert output.payload is payload and not output.running and not algo.running
-    if not composed:
-        assert results is output.initial_results
+    assert results is not output.initial_results
+    assert "finalized" not in output.initial_results
 
 
 @pytest.mark.parametrize("delegate", ["single", "process"])
@@ -368,7 +383,7 @@ def test_default_hooks_preserve_initial_results(tmp_path, monkeypatch, delegate)
         monkeypatch.setattr(engine, "_select_engine_name", lambda **kwargs: delegate)
         monkeypatch.setattr("foxes.core.engine.get_engine", lambda error=True: engine)
         results = algo.calc_farm(outputs=output, ret_dict=True)
-    assert results is output.initial_results
+    assert results is not output.initial_results
     assert results["finalized"] and results["seed"] is output.payload
     assert not output.running and not algo.running
 
@@ -378,7 +393,7 @@ def test_duplicate_initial_results_fail_before_starting_outputs(tmp_path):
     outputs = [_SeededOutput(out_dir=tmp_path), _SeededOutput(out_dir=tmp_path)]
     algo = _algorithm()
     with foxes.Engine.new("numpy", verbosity=0):
-        with pytest.raises(ValueError, match="Duplicate initial output result keys"):
+        with pytest.raises(ValueError, match="Duplicate initial collected result keys"):
             algo.calc_farm(outputs=outputs)
     assert all(not output.running and hasattr(output, "payload") for output in outputs)
     assert not algo.running
@@ -387,12 +402,18 @@ def test_duplicate_initial_results_fail_before_starting_outputs(tmp_path):
 def test_composed_initial_results_preserve_borrowed_plain_containers(tmp_path):
     output = _SeededOutput(out_dir=tmp_path)
     options = {"labels": ["wind speed"]}
-    dict.update(output.initial_results, options=options)
+    checked = []
+
+    def check_options(collected_options):
+        assert collected_options is options
+        checked.append(True)
+
+    dict.update(output.initial_results, options=options, check_options=check_options)
     algo = _algorithm()
     with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
         results = algo.calc_farm(outputs=[output, FarmResultsOutput()], ret_dict=True)
-    assert results["options"] is options
-    assert results["options"]["labels"] is options["labels"]
+    assert checked == [True]
+    assert set(results) == {"seed", "chunks", "finalized", FC.FARM_RESULTS}
 
 
 @pytest.mark.parametrize("backend", ["numpy", "process"])

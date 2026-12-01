@@ -35,7 +35,7 @@ class RoseOutput(DatasetOutput):
     add_inf: bool
     plot_pars: dict[str, Any]
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -63,7 +63,7 @@ class RoseOutput(DatasetOutput):
         output_results
             Run-owned results borrowing the original plotting options.
         """
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(results, {self.var("plot_pars"): self.plot_pars})
@@ -450,8 +450,8 @@ class RoseOutput(DatasetOutput):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Merge accumulators and normalize or render the global histogram.
 
         Parameters
@@ -462,8 +462,13 @@ class RoseOutput(DatasetOutput):
             Total engine state chunks, each requiring the selected sample.
         n_chunks_targets
             Total engine target chunks.
+        collected_results
+            Run-local buffers, consumed by this output.
+
+        Returns
+        -------
         output_results
-            Run-local buffers, consumed and replaced with a bin dataset or
+            A bin dataset or
             ``(axes, dataset)``. Denominator thresholds apply after global merging.
 
         Raises
@@ -473,7 +478,7 @@ class RoseOutput(DatasetOutput):
         """
         from xarray import Dataset
 
-        chunks = output_results.pop(self.var("data"), {})
+        chunks = collected_results.pop(self.var("data"), {})
         if self.use_points and self.point < 0 and chunks:
             selected = max(c["last_target"] for c in chunks.values()) + 1 + self.point
             chunks = {
@@ -518,4 +523,5 @@ class RoseOutput(DatasetOutput):
             else None
         )
         _set_units(data, power_unit)
-        output_results[self.result_name] = self.process(algo, data, output_results)
+        result = self.process(algo, data, collected_results)
+        return Dict({self.get_result_key("result"): result}, _name="output_results")

@@ -117,19 +117,25 @@ class PointResultsOutput(Output):
 
     @property
     def _collection_key(self) -> str:
-        return (
-            self.var("point_collection")
-            if self.aggregate_points or self.aggregate_states
-            else FC.POINT_RESULTS
-        )
+        return self._public_key
 
     @property
-    def _public_key(self) -> str:
+    def _result_name(self) -> str:
         keys = {
             None: (FC.POINT_RESULTS, FC.MEAN_POINT_RESULTS),
             "all": (FC.TOTAL_POINT_RESULTS, FC.MEAN_TOTAL_POINT_RESULTS),
         }
         return keys[self.aggregate_points][self.aggregate_states]
+
+    @property
+    def _public_key(self) -> str:
+        return self.get_result_key(self._result_name)
+
+    def get_result_key(self, result_name: str) -> str:
+        default = (
+            result_name if result_name == self._result_name else self.var(result_name)
+        )
+        return self._result_name_map.get(result_name, default)
 
     def calculate(  # type: ignore[override]
         self,
@@ -286,13 +292,13 @@ class PointResultsOutput(Output):
             values[variable] = np.broadcast_to(values[variable], shape)
         return values, dims
 
-    def update_results(
+    def collect_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
         """Retain indexed point chunks for deterministic final assembly.
 
@@ -306,21 +312,21 @@ class PointResultsOutput(Output):
             Total target chunks.
         new_chunk_results
             Pending result-name keyed chunks; this collector consumes its key.
-        output_results
+        collected_results
             Run-local output buffers.
         """
         # Keep buffers outside model instances so workers share no mutable state.
-        output_results.setdefault(self._collection_key, {}).update(
-            new_chunk_results.pop(self._collection_key)
-        )
+        key = self._collection_key
+        if key in new_chunk_results:
+            collected_results.setdefault(key, {}).update(new_chunk_results.pop(key))
 
     def finalize_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Assemble the point dataset, retaining axes not selected for reduction.
 
         Parameters
@@ -331,24 +337,22 @@ class PointResultsOutput(Output):
             Total state chunks.
         n_chunks_targets
             Total target chunks.
+        collected_results
+            Run-local mapping from which this collector consumes its chunk buffer.
+
+        Returns
+        -------
         output_results
-            Mapping whose private point buffer is replaced with the dataset
-            under its point grouping/state-specific ``FC`` key.
+            The dataset keyed by its point grouping and state reduction.
             Raw collection under ``FC.POINT_RESULTS`` retains internal dimensions
             for algorithm-side public conversion. Other public keys select
             target point zero and rename retained targets to public points.
             Known scientific variables have ``units`` attributes, including
             metre units on ``FV.X``, ``FV.Y`` and ``FV.H``.
 
-        Raises
-        ------
-        ValueError
-            If the result key is already in use.
         """
         # Concatenate target tiles before joining state slabs in global order.
-        chunks = output_results.pop(self._collection_key)
-        if self._public_key in output_results:
-            raise ValueError(f"{self.name}: Duplicate result key {self._public_key!r}")
+        chunks = collected_results.pop(self._collection_key)
         if self.aggregate_states:
             tiles = [
                 _finish_states(
@@ -384,7 +388,11 @@ class PointResultsOutput(Output):
             dataset = dataset.sel({FC.TPOINT: 0}, drop=True)
             if FC.TARGET in dataset.dims:
                 dataset = dataset.rename({FC.TARGET: FC.POINT})
-        output_results[self._public_key] = _set_units(dataset)
+        results = super().finalize_results(
+            algo, n_chunks_states, n_chunks_targets, collected_results
+        )
+        results[self._public_key] = _set_units(dataset)
+        return results
 
     def _finish_payload(self, payload: _Results) -> _Results:
         """Retain geometry while removing private aggregation dependencies."""

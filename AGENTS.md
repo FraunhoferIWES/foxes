@@ -66,6 +66,8 @@ Raise contextual library exceptions; do not configure application-global
 logging. For code quality, tests, documentation and model lifecycle, follow
 [development](docs/development.md), [docstrings](docs/docstrings.md), and
 [architecture](docs/architecture.md#model-lifecycle).
+Do not use multiple inheritance anywhere in `foxes`; use one base class and
+composition for shared behavior.
 
 ## Before-Release Rules
 

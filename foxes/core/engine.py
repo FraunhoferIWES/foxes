@@ -33,8 +33,8 @@ class _Calculation:
     chunk_results: Dict[str, Dict[tuple[int, int], Any]] = field(
         default_factory=lambda: Dict(_name="chunk_results")
     )
-    output_results: Dict[str, Any] = field(
-        default_factory=lambda: Dict(_name="output_results")
+    collected_results: Dict[str, Any] = field(
+        default_factory=lambda: Dict(_name="collected_results")
     )
     n_chunks_states: int = 0
     n_chunks_targets: int = 0
@@ -858,7 +858,7 @@ class Engine(ABC):
                 raise ValueError(
                     f"Engine '{self.name}': Output model '{output.name}' is already running"
                 )
-            results = output.get_initial_output_results(
+            collected_results = output.get_initial_collected_results(
                 algo,
                 model_data=model_data,
                 farm_data=farm_data,
@@ -866,7 +866,7 @@ class Engine(ABC):
                 extra_data=extra_data,
             )
         else:
-            results = Dict[str, Any](_name="results")
+            collected_results = Dict[str, Any](_name="collected_results")
         calculation = self._create_calculation(
             {} if chunk_store is None else chunk_store
         )
@@ -886,11 +886,11 @@ class Engine(ABC):
                     and output.requires_chunk_calculation
                     and (farm_data is not None or point_data is not None)
                 ):
-                    results = self._run_calculation(
+                    collected_results = self._run_calculation(
                         calculation,
                         algo,
                         model,
-                        results,
+                        collected_results,
                         model_data,
                         farm_data,
                         point_data,
@@ -902,14 +902,17 @@ class Engine(ABC):
                         **calc_pars,
                     )
                 if output is not None:
-                    output.finalize_results(
+                    results = output.finalize_results(
                         algo=algo,
                         n_chunks_states=calculation.n_chunks_states,
                         n_chunks_targets=calculation.n_chunks_targets,
-                        output_results=results,
+                        collected_results=collected_results,
                     )
+                else:
+                    results = collected_results
                 failed = False
             finally:
+                del collected_results
                 self._cleanup_calculation(calculation, failed)
 
             calculation.chunk_store.update(calculation.new_chunk_store)
@@ -944,7 +947,7 @@ class Engine(ABC):
         calculation: _Calculation,
         algo: Algorithm,
         model: DataCalcModel | None,
-        results: Dict[str, Any],
+        collected_results: Dict[str, Any],
         model_data: Dataset | None = None,
         farm_data: Dataset | None = None,
         point_data: Dataset | None = None,
@@ -967,8 +970,8 @@ class Engine(ABC):
             Running calculation algorithm.
         model
             Initialized scientific model, or ``None`` for output-only chunks.
-        results
-            Initial output results mapping, updated in place and returned.
+        collected_results
+            Initial collected results mapping, updated in place and returned.
         model_data
             Initial model dataset.
         farm_data
@@ -990,7 +993,7 @@ class Engine(ABC):
 
         Returns
         -------
-        results
+        collected_results
             Collected result-name mapping awaiting parent-side finalization.
         """
 
@@ -1049,12 +1052,12 @@ class Engine(ABC):
 
             # Outputs consume their pending keys before progress records success.
             if output is not None:
-                output.update_results(
+                output.collect_results(
                     algo,
                     n_chunks_states=calculation.n_chunks_states,
                     n_chunks_targets=calculation.n_chunks_targets,
                     new_chunk_results=calculation.chunk_results,
-                    output_results=calculation.output_results,
+                    collected_results=calculation.collected_results,
                 )
             on_chunk()
 

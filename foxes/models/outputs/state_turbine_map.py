@@ -64,7 +64,7 @@ class StateTurbineMap(StateTurbineTable):
         self.plot_pars = {} if plot_pars is None else dict(plot_pars)
         self.to_file = to_file
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -93,7 +93,7 @@ class StateTurbineMap(StateTurbineTable):
             Run-local results containing this map's private plotting key and
             the inherited table keys, each referencing its original options.
         """
-        output_results = super().get_initial_output_results(
+        output_results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
 

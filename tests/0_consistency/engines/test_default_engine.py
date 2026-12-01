@@ -50,11 +50,13 @@ class _FakeDelegatedEngine:
     def _create_calculation(self, chunk_store):
         return _Calculation(chunk_store=chunk_store)
 
-    def _run_calculation(self, calculation, algo, model, results, *args, **kwargs):
+    def _run_calculation(
+        self, calculation, algo, model, collected_results, *args, **kwargs
+    ):
         self.called.append(("run_calculation", self.engine_type))
         calculation.n_chunks_states = calculation.n_chunks_targets = 1
-        results["backend"] = self.engine_type
-        return results
+        collected_results["backend"] = self.engine_type
+        return collected_results
 
     def _cleanup_calculation(self, calculation, failed):
         self.called.append(("cleanup", failed))

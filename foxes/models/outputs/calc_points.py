@@ -279,8 +279,8 @@ class PointCalculator(DatasetOutput):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Assemble raw points or merge state-free weighted sums on the parent.
 
         Parameters
@@ -291,8 +291,13 @@ class PointCalculator(DatasetOutput):
             Total engine state chunks.
         n_chunks_targets
             Total engine target chunks.
-        output_results
+        collected_results
             Engine-owned mapping; only this output's private payload is consumed.
+
+        Returns
+        -------
+        output_results
+            The requested point fields and coordinates.
 
         Raises
         ------
@@ -300,11 +305,10 @@ class PointCalculator(DatasetOutput):
             If weighted means have no positive total weight.
         """
         if not self.states_mean:
-            super().finalize_results(
-                algo, n_chunks_states, n_chunks_targets, output_results
+            return super().finalize_results(
+                algo, n_chunks_states, n_chunks_targets, collected_results
             )
-            return
-        chunks = output_results.pop(self.var("data"), {})
+        chunks = collected_results.pop(self.var("data"), {})
         tiles = []
         for target in range(n_chunks_targets):
             slabs = [chunks[(state, target)] for state in range(n_chunks_states)]
@@ -331,9 +335,8 @@ class PointCalculator(DatasetOutput):
             )
         from xarray import concat
 
-        output_results[self.result_name] = self.process(
-            algo, concat(tiles, FC.POINT), output_results
-        )
+        result = self.process(algo, concat(tiles, FC.POINT), collected_results)
+        return Dict({self.get_result_key("result"): result}, _name="output_results")
 
     def process(
         self, algo: Algorithm, data: Dataset, output_results: Dict[str, Any]

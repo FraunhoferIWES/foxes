@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -36,6 +36,20 @@ if TYPE_CHECKING:
 _FARM_COORDINATES = frozenset(
     {FC.STATE, FC.TURBINE, FC.FARM, FC.CLUSTER, FC.XYH, FV.TXYH, FC.TNAME}
 )
+
+
+def _shared_farm_variables(results: Mapping[str, Any]) -> list[str]:
+    """Return fields already represented by a shared farm payload."""
+    if "intervals" in results:
+        return list(
+            dict.fromkeys(
+                variable
+                for interval in results["intervals"]
+                for variable in interval["data_vars"]
+                if not variable.startswith("__aggregation_")
+            )
+        )
+    return results.get("attrs", {}).get("__aggregation_fields", [])
 
 
 class FarmResultsOutput(Output):
@@ -143,15 +157,8 @@ class FarmResultsOutput(Output):
         )
 
     @property
-    def _collection_key(self) -> str:
-        return (
-            self.var("farm_collection")
-            if self.aggregate_turbines or self.aggregate_states
-            else FC.FARM_RESULTS
-        )
-
-    @property
-    def _public_key(self) -> str:
+    def _results_key(self) -> str:
+        """Key shared by chunk, collected and finalized farm results."""
         keys = {
             None: (FC.FARM_RESULTS, FC.MEAN_FARM_RESULTS),
             "wind_farm": (FC.FARMS_RESULTS, FC.MEAN_FARMS_RESULTS),
@@ -161,7 +168,13 @@ class FarmResultsOutput(Output):
         return keys[self.aggregate_turbines][self.aggregate_states]
 
     def _collect_chunk(
-        self, algo: Algorithm, mdata: MData, fdata: FData, reduce_states: bool = True
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        existing_results: _Results | None = None,
+        reduce_states: bool = True,
+        variables: list[str] | None = None,
     ) -> _Results:
         """Collect selected farm fields with explicit state/turbine coordinates.
 
@@ -173,9 +186,14 @@ class FarmResultsOutput(Output):
             Chunk metadata supplying state coordinates when available.
         fdata
             Farm-ordered arrays, read without mutation.
+        existing_results
+            Previously collected results for this chunk, if any.
         reduce_states
             Reduce state histories now; interval writers defer reduction until
             this worker's samples have been partitioned at exact file boundaries.
+        variables
+            Override the output's field selection when rebuilding a shared
+            unaggregated payload.
 
         Returns
         -------
@@ -191,16 +209,24 @@ class FarmResultsOutput(Output):
         ValueError
             If a selected field has dimensions other than state/turbine.
         """
-        payload = self._collect_fields(mdata, fdata)
+        payload = self._collect_fields(mdata, fdata, variables)
         _normalize_farm_power(payload, algo, mdata.extra_data.get(FC.PREV_FARM_RESULTS))
 
+        # Reduce this output's fields before adding them to a shared payload.
         if self.aggregate_states and reduce_states:
-            return _state_statistics(payload)
-        if self.aggregate_turbines and not self.aggregate_states:
-            return self._file_payload(algo, payload)
+            payload = _state_statistics(payload)
+        elif self.aggregate_turbines and not self.aggregate_states:
+            payload = self._file_payload(algo, payload)
+
+        # Preserve earlier fields when another output uses the same fixed key.
+        if existing_results is not None:
+            payload = self._merge_chunk_results(existing_results, payload)
+
         return payload
 
-    def _collect_fields(self, mdata: MData, fdata: FData) -> _Results:
+    def _collect_fields(
+        self, mdata: MData, fdata: FData, variables: list[str] | None = None
+    ) -> _Results:
         """Select dimensioned fields without converting or reducing their values.
 
         Solver-owned iteration history reuses this raw collection boundary,
@@ -212,14 +238,17 @@ class FarmResultsOutput(Output):
             FC.TURBINE: fdata[FC.TURBINE],
         }
         data_vars: dict[str, tuple[tuple[str, ...], np.ndarray]] = {}
-        selection = super().fdata_variables
-        variables = _requirements(
-            list(fdata) if selection is None else selection,
-            self.aggregate_turbines,
-            self.aggregate_states,
-            self.ambient_vars,
-            self.waked_vars,
-        )
+        if variables is None:
+            selection = super().fdata_variables
+            variables = _requirements(
+                list(fdata) if selection is None else selection,
+                self.aggregate_turbines,
+                self.aggregate_states,
+                self.ambient_vars,
+                self.waked_vars,
+            )
+        else:
+            variables = list(dict.fromkeys(variables))
         assert variables is not None
 
         # Filter physical variables without changing chunk-local weight dimensions.
@@ -241,6 +270,55 @@ class FarmResultsOutput(Output):
             data_vars[variable] = (dims, np.broadcast_to(fdata[variable], shape))
 
         return dict(coords=coords, data_vars=data_vars, attrs={})
+
+    def _merge_chunk_results(self, existing: _Results, additions: _Results) -> _Results:
+        """Add fields to this output's chunk payload without replacing existing data."""
+        # Shared outputs must agree on every retained coordinate.
+        for coordinate, values in additions["coords"].items():
+            previous = existing["coords"].get(coordinate)
+            if previous is None or not np.array_equal(
+                values, previous, equal_nan=values.dtype.kind in "fcMm"
+            ):
+                raise ValueError(
+                    f"{self.name}: Coordinate '{coordinate}' differs in shared "
+                    "farm results"
+                )
+        if existing["coords"].keys() != additions["coords"].keys():
+            raise ValueError(f"{self.name}: Shared farm result coordinates differ")
+
+        # Add new fields and reject conflicting values for duplicate fields.
+        data_vars = existing["data_vars"].copy()
+        for variable, (dimensions, values) in additions["data_vars"].items():
+            previous = data_vars.get(variable)
+            if previous is not None:
+                if dimensions != previous[0] or not np.array_equal(
+                    values,
+                    previous[1],
+                    equal_nan=values.dtype.kind in "fcMm",
+                ):
+                    raise ValueError(
+                        f"{self.name}: Conflicting shared farm variable '{variable}'"
+                    )
+                continue
+            data_vars[variable] = (dimensions, values)
+
+        # Keep the full set of fields represented by aggregation statistics.
+        attrs = {**existing["attrs"], **additions["attrs"]}
+        aggregation_fields = list(
+            dict.fromkeys(
+                existing["attrs"].get("__aggregation_fields", [])
+                + additions["attrs"].get("__aggregation_fields", [])
+            )
+        )
+        if aggregation_fields:
+            attrs["__aggregation_fields"] = aggregation_fields
+
+        # Return a new payload so sibling outputs retain their own mapping.
+        return dict(
+            coords=existing["coords"],
+            data_vars=data_vars,
+            attrs=attrs,
+        )
 
     def _file_payload(self, algo: Algorithm, payload: _Results) -> _Results:
         """Finish one collector or file interval using the same physical reductions."""
@@ -291,6 +369,25 @@ class FarmResultsOutput(Output):
             algo.farm.cluster_list if self.add_cluster_names else None,
         )
 
+    def _select_result_fields(self, payload: _Results) -> _Results:
+        """Return this output's selected fields without mutating shared payloads."""
+        variables = _requirements(
+            super().fdata_variables,
+            None,
+            False,
+            self.ambient_vars,
+            self.waked_vars,
+        )
+        return dict(
+            coords=payload["coords"],
+            data_vars={
+                variable: value
+                for variable, value in payload["data_vars"].items()
+                if variables is None or variable in variables
+            },
+            attrs=payload["attrs"].copy(),
+        )
+
     def calculate(  # type: ignore[override]
         self,
         algo: Algorithm,
@@ -335,23 +432,45 @@ class FarmResultsOutput(Output):
         chunk_results = super().calculate(
             algo, mdata, fdata, tdata, model_results, chunk_results
         )
-        if mdata.chunki_points in (None, 0):
-            if self._collection_key in chunk_results:
-                raise ValueError(
-                    f"{self.name}: Duplicate result key {self._public_key!r}"
-                )
-            chunk_results[self._collection_key] = self._collect_chunk(
-                algo, mdata, fdata
+
+        # Farm output is independent of every target chunk after the first.
+        if mdata.chunki_points not in (None, 0):
+            return chunk_results
+
+        # Extend this output's payload when another farm output shares its key.
+        existing_results = chunk_results.get(self._results_key, None)
+        if (
+            self.aggregate_states
+            and existing_results is not None
+            and "intervals" in existing_results
+        ):
+            previous = _shared_farm_variables(existing_results)
+            selected = (
+                list(fdata) if self.fdata_variables is None else self.fdata_variables
             )
+            variables = list(dict.fromkeys([*previous, *selected]))
+            chunk_results[self._results_key] = self._collect_chunk(
+                algo, mdata, fdata, reduce_states=False, variables=variables
+            )
+            return chunk_results
+
+        reduce_states = not (
+            self.aggregate_states
+            and existing_results is not None
+            and FC.STATE in existing_results.get("coords", {})
+        )
+        chunk_results[self._results_key] = self._collect_chunk(
+            algo, mdata, fdata, existing_results, reduce_states
+        )
         return chunk_results
 
-    def update_results(
+    def collect_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
         """Retain new farm payloads by chunk index for final state-order assembly.
 
@@ -364,23 +483,21 @@ class FarmResultsOutput(Output):
         n_chunks_targets
             The total number of target chunks.
         new_chunk_results
-            Shared pending payloads. This output consumes only its collection key.
-        output_results
-            The result mapping updated with indexed farm payloads.
+            Shared pending payloads. This output consumes only its result key.
+        collected_results
+            The overall collected result mapping updated with indexed farm payloads.
         """
-        # Consume only the dataset output's pending result key.
-        chunks: Dict[tuple[int, int], Any] = new_chunk_results.pop(
-            self._collection_key, Dict()
-        )
-        output_results.setdefault(self._collection_key, Dict()).update(chunks)
+        key = self._results_key
+        if key in new_chunk_results:
+            collected_results.setdefault(key, {}).update(new_chunk_results.pop(key))
 
     def finalize_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Replace collected farm payloads with one state-ordered dataset.
 
         Parameters
@@ -391,9 +508,13 @@ class FarmResultsOutput(Output):
             The total number of state chunks.
         n_chunks_targets
             Number of point chunks. Farm data is collected from the first only.
+        collected_results
+            Run-local mapping from which this collector consumes its chunk buffer.
+
+        Returns
+        -------
         output_results
-            Updated with the dataset under the ``FC`` key for its turbine
-            grouping and state reduction. Unaggregated fields
+            Dataset keyed by its turbine grouping and state reduction. Unaggregated fields
             retain state/turbine dimensions and compress uniform weights to
             ``(FC.STATE,)``. State reduction
             removes states; spatial grouping replaces turbines with farm/cluster
@@ -407,32 +528,46 @@ class FarmResultsOutput(Output):
         Raises
         ------
         ValueError
-            If the result key is already in use, or target chunks or farm
-            payload schemas are incompatible.
+            If target chunks or farm payload schemas are incompatible.
         """
+
+        results = super().finalize_results(
+            algo, n_chunks_states, n_chunks_targets, collected_results
+        )
+        key = self._results_key
+        selected_variables = _requirements(
+            super().fdata_variables,
+            None,
+            False,
+            self.ambient_vars,
+            self.waked_vars,
+        )
+
         # An empty selection needs no chunks or supplied farm data.
-        if n_chunks_states == 0 and self.fdata_variables == []:
-            if self._public_key in output_results:
-                raise ValueError(
-                    f"{self.name}: Duplicate result key {self._public_key!r}"
-                )
-            output_results[self._public_key] = _create_dataset(
+        if n_chunks_states == 0 and selected_variables == []:
+            results[key] = _create_dataset(
                 dict(coords={}, data_vars={}, attrs={}), *self._metadata(algo)
             )
-            return
+            return self._map_result_keys(results)
 
         # Assemble chunks in global state order rather than completion order.
-        chunks = output_results.pop(self._collection_key)
-        if self._public_key in output_results:
-            raise ValueError(f"{self.name}: Duplicate result key {self._public_key!r}")
+        chunks = collected_results[self._results_key]
         ordered = [chunks[(index, 0)] for index in range(n_chunks_states)]
-        payload = (
-            _merge_statistics(ordered)
-            if self.aggregate_states
-            else _combine_chunks(ordered)
-        )
+        if self.aggregate_states:
+            has_states = [FC.STATE in chunk["coords"] for chunk in ordered]
+            if any(has_states) and not all(has_states):
+                raise ValueError(
+                    f"{self.name}: Shared farm chunks mix raw and reduced states"
+                )
+            if all(has_states):
+                ordered = [_state_statistics(chunk) for chunk in ordered]
+            payload = _merge_statistics(ordered, variables=None)
+        else:
+            payload = _combine_chunks(ordered)
         if self.aggregate_states:
             payload = self._file_payload(algo, payload)
-        output_results[self._public_key] = _create_dataset(
-            payload, *self._metadata(algo)
-        )
+        elif super().fdata_variables is not None:
+            # Keep intermediate fields out of the public dataset.
+            payload = self._select_result_fields(payload)
+        results[key] = _create_dataset(payload, *self._metadata(algo))
+        return self._map_result_keys(results)

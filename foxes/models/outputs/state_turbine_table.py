@@ -84,7 +84,7 @@ class StateTurbineTable(DatasetOutput):
         """
         return bool(self.aggregate_turbines or self.aggregate_states)
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -115,7 +115,7 @@ class StateTurbineTable(DatasetOutput):
             writing keys, each referencing its original configuration object,
             and any supplied farm dataset needed for parent-only processing.
         """
-        output_results = super().get_initial_output_results(
+        output_results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
 
@@ -200,8 +200,8 @@ class StateTurbineTable(DatasetOutput):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Format supplied fields directly unless fresh chunks were collected.
 
         Parameters
@@ -212,19 +212,17 @@ class StateTurbineTable(DatasetOutput):
             Number of state chunks, zero for entirely parent-only execution.
         n_chunks_targets
             Number of target chunks.
-        output_results
+        collected_results
             Run-local mapping containing borrowed data and formatting options.
-            Private entries are consumed; the public table uses ``result_name``.
         """
-        farm_data = output_results.pop(self.var("farm_data"), None)
-        if farm_data is None or output_results.get(self.var("data")):
-            super().finalize_results(
-                algo, n_chunks_states, n_chunks_targets, output_results
+        farm_data = collected_results.pop(self.var("farm_data"), None)
+        if farm_data is None or collected_results.get(self.var("data")):
+            return super().finalize_results(
+                algo, n_chunks_states, n_chunks_targets, collected_results
             )
-            return
 
         # Reuse power conversion without copying or mutating borrowed arrays.
-        output_results.pop(self.var("data"), None)
+        collected_results.pop(self.var("data"), None)
         data = farm_data[[v for v in self.fields if v in farm_data]].copy(deep=False)
         payload: _Results = {
             "coords": {
@@ -245,7 +243,8 @@ class StateTurbineTable(DatasetOutput):
             data[variable] = (dims, values, dict(data[variable].attrs))
         data.attrs.update(payload["attrs"])
         _set_units(data)
-        output_results[self.result_name] = self.process(algo, data, output_results)
+        result = self.process(algo, data, collected_results)
+        return Dict({self.get_result_key("result"): result}, _name="output_results")
 
     def _table(self, data: Dataset, output_results: Dict[str, Any]) -> Dataset:
         """Validate fields and apply external names, dimension order and selection."""

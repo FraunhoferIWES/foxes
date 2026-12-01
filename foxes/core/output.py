@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from xarray import Dataset
     from foxes.core.algorithm import Algorithm
     from foxes.core.data import FData, MData, TData
-    from foxes.core.model import Model
+    from foxes.core.model import Model, LoadedData
 
 
 class Output(DataCalcModel):
@@ -25,10 +25,11 @@ class Output(DataCalcModel):
 
     Engine workers call ``calculate`` on prepared NumPy data when required.
     Outputs with ``requires_chunk_calculation=False`` process supplied results
-    through initial results and parent-side finalization instead. The engine
-    calls ``update_results`` with ordered chunk payloads and ``finalize_results``
+    through parent-side collection and finalization instead. The engine
+    calls ``collect_results`` with ordered chunk payloads and ``finalize_results``
     after all chunks have been processed. Outputs share result mappings and must
-    consume only their own pending keys.
+    consume only their own pending keys. ``result_name_map`` changes final
+    result keys without changing intermediate chunk or collected-result keys.
 
     Each output explicitly manages its own initialized results and data stash
     through the model lifecycle hooks.
@@ -46,6 +47,7 @@ class Output(DataCalcModel):
         tdata_variables: list[str] | None = None,
         show: bool = False,
         image_only: bool = False,
+        result_name_map: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -74,6 +76,9 @@ class Output(DataCalcModel):
         image_only
             Mark numerical payloads used exclusively by downstream images.
             Such companion outputs are also disabled by ``nofig``.
+        result_name_map
+            Map default final result keys to caller-selected keys. Results not
+            listed in the mapping keep their default keys. The mapping is copied.
         kwargs
             Additional parameters for ``DataCalcModel``.
         """
@@ -96,10 +101,50 @@ class Output(DataCalcModel):
             None if tdata_variables is None else list(tdata_variables)
         )
 
-        # Create the requested output directory without changing global configuration.
-        if not self.out_dir.is_dir():
-            print(f"{type(self).__name__}: Creating output dir {self.out_dir}")
-            self.out_dir.mkdir(parents=True)
+        # Own and validate final-key overrides without changing intermediate keys.
+        if result_name_map is not None and not isinstance(result_name_map, dict):
+            raise TypeError("Output: result_name_map must be a dict[str, str]")
+        if result_name_map is not None and any(
+            not isinstance(source, str)
+            or not source
+            or not isinstance(target, str)
+            or not target
+            for source, target in result_name_map.items()
+        ):
+            raise ValueError(
+                "Output: result_name_map keys and values must be nonempty strings"
+            )
+        self._result_name_map = {} if result_name_map is None else dict(result_name_map)
+
+    def get_result_key(self, result_name: str) -> str:
+        """Return the configured final key for one default result key.
+
+        Parameters
+        ----------
+        result_name
+            The default key used by this output.
+
+        Returns
+        -------
+        result_key
+            The mapped key, or ``result_name`` when no override is configured.
+        """
+        return self._result_name_map.get(result_name, result_name)
+
+    def _map_result_keys(self, results: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply final-key overrides, rejecting collisions rather than overwriting."""
+        # Build a fresh mapping so remapping cannot discard another result silently.
+        mapped: Dict[str, Any] = Dict(_name="output_results")
+
+        # Map every returned result independently and reject duplicate destinations.
+        for result_name, value in results.items():
+            result_key = self.get_result_key(result_name)
+            if result_key in mapped:
+                raise ValueError(
+                    f"{self.name}: Duplicate final output result key {result_key!r}"
+                )
+            mapped[result_key] = value
+        return mapped
 
     def _creates_figures(self) -> bool:
         """Identify image-only work from this output's current configuration."""
@@ -220,6 +265,45 @@ class Output(DataCalcModel):
         """
         return None
 
+    def initialize(
+        self,
+        algo: Algorithm,
+        loaded_data: LoadedData | None = None,
+        force: bool = False,
+        verbosity: int = 0,
+    ) -> LoadedData:
+        """
+        Initialize the model.
+
+        Parameters
+        ----------
+        algo
+            The calculation algorithm.
+        loaded_data
+            Data that has already been loaded, to be extended by this function.
+            Keys are "coords", a dict with entries ``dim_name_str -> dim_array``;
+            "data_vars", a dict with entries ``name_str -> (dim_tuple, data_ndarray)``;
+            and "extra_data", a dict with non-array additional data.
+        force
+            Overwrite existing data.
+        verbosity
+            The verbosity level, where 0 is silent.
+
+        Returns
+        -------
+        loaded_data
+            The loaded data, containing the keys "coords", "data_vars", and
+            "extra_data".
+
+        """
+        # Create the requested output directory without changing global configuration.
+        if not self.out_dir.is_dir():
+            if algo.verbosity > 0:
+                print(f"{type(self).__name__}: Creating output dir {self.out_dir}")
+            self.out_dir.mkdir(parents=True)
+
+        return super().initialize(algo, loaded_data, force=force, verbosity=verbosity)
+
     def calculate(  # type: ignore[override]
         self,
         algo: Algorithm,
@@ -261,7 +345,7 @@ class Output(DataCalcModel):
             chunk_results = Dict(_name=f"chunk_results_{k}")
         return chunk_results
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -269,7 +353,7 @@ class Output(DataCalcModel):
         point_data: Dataset | None = None,
         extra_data: dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
-        """Create parent-owned results before entering the running lifecycle.
+        """Create parent-owned collected results before entering the running lifecycle.
 
         Parameters
         ----------
@@ -286,23 +370,23 @@ class Output(DataCalcModel):
 
         Returns
         -------
-        output_results
-            Result-name keyed mapping, updated in place by parent-side output
-            hooks. Overrides may transfer large initialized data into it before
+        collected_results
+            Result-name keyed mapping, updated in place by parent-side collected
+            results hooks. Overrides may transfer large initialized data into it before
             ``set_running()`` removes raw configuration from worker models.
         """
-        return Dict(_name="output_results")
+        return Dict(_name="collected_results")
 
-    def update_results(
+    def collect_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
         """
-        Update output results with latest new chunk results.
+        Update collected results with latest new chunk results.
 
         Parameters
         ----------
@@ -315,8 +399,8 @@ class Output(DataCalcModel):
         new_chunk_results
             New chunk results, keys are result object names.
             Values are dicts with keys (states_chunk_index, target_chunk_index)
-        output_results
-            Output results to be updated, keys are result object names
+        collected_results
+            Overall collected results to be updated, keys are result object names
 
         """
         pass
@@ -326,10 +410,10 @@ class Output(DataCalcModel):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """
-        Final update of the output results, after all chunks have been processed.
+        Create final output results from collected results, after all chunks have been processed.
 
         Parameters
         ----------
@@ -339,11 +423,16 @@ class Output(DataCalcModel):
             The number of state chunks
         n_chunks_targets
             The number of target chunks
+        collected_results
+            Overall collected results, keys are result object names
+
+        Returns
+        -------
         output_results
-            Output results to be updated, keys are result object names
+            The final result mapping, keys are result object names
 
         """
-        pass
+        return Dict(_name="output_results")
 
     def get_fpath(self, fname: str | Path) -> Path:
         """
@@ -506,7 +595,11 @@ class OutputList(Output):
             return None
         if all(a is b for a, b in zip(children, self.outputs)):
             return self
-        return OutputList(outputs=enabled, out_dir=self.out_dir)
+        return OutputList(
+            outputs=enabled,
+            out_dir=self.out_dir,
+            result_name_map=self._result_name_map,
+        )
 
     @property
     def outputs(self) -> list[Output]:
@@ -577,6 +670,9 @@ class OutputList(Output):
             The output to be added
 
         """
+        assert not self.initialized, (
+            f"{self.name}: Cannot add output after initialization."
+        )
         # Keep preparation requirements synchronized with the output chain.
         self._outputs.append(output)
         self._update_variables()
@@ -594,7 +690,7 @@ class OutputList(Output):
         # Return child models for initialization and running-state propagation.
         return [output for output in self.outputs]
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -602,33 +698,30 @@ class OutputList(Output):
         point_data: Dataset | None = None,
         extra_data: dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
-        """Combine children's initial results without overwriting shared keys.
+        """Create parent-owned collected results before entering the running lifecycle.
 
         Parameters
         ----------
         algo
             Calculation algorithm.
         model_data
-            Initial model dataset.
+            Initial model dataset before engine subset selection.
         farm_data
             Initial farm dataset or previous farm results.
         point_data
-            Initial target dataset, or ``None``.
+            Initial target dataset, or ``None`` for farm calculations.
         extra_data
             Non-array model inputs.
 
         Returns
         -------
-        output_results
-            Combined mapping retaining each child's initial result objects.
-
-        Raises
-        ------
-        ValueError
-            If children initialize the same result key.
+        collected_results
+            Result-name keyed mapping, updated in place by parent-side collected
+            results hooks. Overrides may transfer large initialized data into it before
+            ``set_running()`` removes raw configuration from worker models.
         """
         # Compose parent-owned data before any child enters its running lifecycle.
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo,
             model_data=model_data,
             farm_data=farm_data,
@@ -636,7 +729,7 @@ class OutputList(Output):
             extra_data=extra_data,
         )
         for output in self.outputs:
-            initial = output.get_initial_output_results(
+            initial = output.get_initial_collected_results(
                 algo,
                 model_data=model_data,
                 farm_data=farm_data,
@@ -646,7 +739,7 @@ class OutputList(Output):
             duplicates = results.keys() & initial.keys()
             if duplicates:
                 raise ValueError(
-                    f"{self.name}: Duplicate initial output result keys "
+                    f"{self.name}: Duplicate initial collected result keys "
                     f"from '{output.name}': {sorted(duplicates)}"
                 )
             # Preserve borrowed plain dictionaries and lists instead of wrapping them.
@@ -714,16 +807,16 @@ class OutputList(Output):
             )
         return chunk_results
 
-    def update_results(
+    def collect_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
         """
-        Update output results with latest new chunk results.
+        Update collected results with latest new chunk results.
 
         Parameters
         ----------
@@ -736,18 +829,18 @@ class OutputList(Output):
         new_chunk_results
             New chunk results, keys are result object names.
             Values are dicts with keys (states_chunk_index, target_chunk_index)
-        output_results
-            Output results to be updated, keys are result object names
+        collected_results
+            Overall collected results to be updated, keys are result object names
 
         """
         # Let each child consume only its own pending output key.
         for o in self.outputs:
-            o.update_results(
+            o.collect_results(
                 algo,
                 n_chunks_states,
                 n_chunks_targets,
                 new_chunk_results,
-                output_results,
+                collected_results,
             )
 
     def finalize_results(
@@ -755,10 +848,10 @@ class OutputList(Output):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """
-        Final update of the output results, after all chunks have been processed.
+        Create final output results from collected results, after all chunks have been processed.
 
         Parameters
         ----------
@@ -768,15 +861,36 @@ class OutputList(Output):
             The number of state chunks
         n_chunks_targets
             The number of target chunks
+        collected_results
+            Overall collected results, keys are result object names
+
+        Returns
+        -------
         output_results
-            Output results to be updated, keys are result object names
+            The final result mapping, keys are result object names
 
         """
         # Complete child unification and outstanding writes in declaration order.
+        results = super().finalize_results(
+            algo,
+            n_chunks_states,
+            n_chunks_targets,
+            collected_results,
+        )
         for o in self.outputs:
-            o.finalize_results(
+            # Reject collisions before they can overwrite a sibling result.
+            child_results = o.finalize_results(
                 algo,
                 n_chunks_states,
                 n_chunks_targets,
-                output_results,
+                collected_results,
             )
+            duplicates = results.keys() & child_results.keys()
+            if duplicates:
+                raise ValueError(
+                    f"{self.name}: Duplicate output result keys {sorted(duplicates)}"
+                )
+            results.update(child_results)
+
+        # Allow a chain-level mapping to rename any finalized child results.
+        return self._map_result_keys(results)

@@ -271,7 +271,7 @@ def test_plot_configuration_stays_out_of_running_models(
     try:
         algorithm.initialize()
         algorithm.init_model(output)
-        initial = output.get_initial_output_results(algorithm)
+        initial = output.get_initial_collected_results(algorithm)
         original = {output.unvar(key): value for key, value in initial.items()}
         assert all(getattr(output, name) is value for name, value in original.items())
         with foxes.Engine.new("numpy", verbosity=0):
@@ -315,7 +315,7 @@ def test_parent_format_and_buffered_writer_options_are_not_serialized(
     # Large formatting dictionaries and parent-only writer options stay on the parent.
     algorithm.initialize()
     algorithm.init_model(output)
-    initial = output.get_initial_output_results(algorithm)
+    initial = output.get_initial_collected_results(algorithm)
     original = {output.unvar(key): value for key, value in initial.items()}
     stash = {}
     with foxes.Engine.new("numpy", verbosity=0):
@@ -339,8 +339,9 @@ def test_parent_format_and_buffered_writer_options_are_not_serialized(
 )
 def test_empty_buffered_writer_consumes_private_initial_results(algorithm, output):
     # Empty runs do not write files or leak their parent-only configuration.
-    initial = output.get_initial_output_results(algorithm)
-    output.finalize_results(algorithm, 0, 0, initial)
+    initial = output.get_initial_collected_results(algorithm)
+    results = output.finalize_results(algorithm, 0, 0, initial)
+    assert not results
     assert not initial
 
 
