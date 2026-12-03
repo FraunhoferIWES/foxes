@@ -1307,3 +1307,9 @@ This major version introduces the concept of `Engines` which handle the chunking
     figures before starting workers.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.0...v1.10.1](https://github.com/FraunhoferIWES/foxes/compare/v1.10.0...v1.10.1)
+
+## v1.10.2
+
+
+
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2](https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2)
