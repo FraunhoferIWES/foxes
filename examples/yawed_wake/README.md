@@ -14,6 +14,8 @@ For yawing the first turbine by 30 degrees, run
 python3 run.py -y 30
 ```
 The second turbine can be yawed by using the option `-y2`.
+Red lines show the rotors in the horizontal flow plot. The vertical flow plot
+cuts through the downstream turbine and outlines its rotor in red.
 
 ## Output selection and automated runs
 

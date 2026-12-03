@@ -95,7 +95,7 @@ Note that `wind` and `ti` wake models affect downstream turbines, while `inducti
 mainly affect upstream and stream-orthogonal turbines. During calulations, a list of
 wake models is expected, so in principle, a wind deficit model, a TI wake model and a turbine
 induction model can be combined. If an induction model is included in the
-list of model selections, the :doc:`Iterative algorithm <api_algorithms_iterative>` has to be applied.
+list of model selections, use the :ref:`Iterative algorithm <choosing-an-algorithm>`.
 
 All wake model classes are implemented according to their mathematical nature, i.e.,
 if applicable, they are derived from one of the following types:

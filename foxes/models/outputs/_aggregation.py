@@ -109,33 +109,57 @@ def _state_statistics(payload: _Results) -> _Results:
     )
 
 
-def _merge_statistics(chunks: list[_Results]) -> _Results:
-    """Merge state-reduced chunks without reconstructing any state history."""
-    first = chunks[0]
-    for chunk in chunks[1:]:
-        if chunk["data_vars"].keys() != first["data_vars"].keys():
-            raise ValueError("State aggregation: chunk fields differ")
-        if chunk["coords"].keys() != first["coords"].keys():
-            raise ValueError("State aggregation: chunk coordinates differ")
-        for name, values in first["coords"].items():
-            if not np.array_equal(
-                values, chunk["coords"][name], equal_nan=values.dtype.kind in "fcMm"
-            ):
-                raise ValueError(f"State aggregation: coordinate '{name}' differs")
+def _merge_statistics(
+    chunks: list[_Results], variables: list[str] | None = None
+) -> _Results:
+    """Merge state-reduced chunks while retaining intermediate fields by default."""
+    # Keep a consistent field and coordinate layout across chunks.
+    first: _Results | None = None
+    hchunks: list[_Results] = []
+    for ochunk in chunks:
+        chunk: _Results = dict(
+            coords=ochunk["coords"],
+            data_vars={
+                v: d
+                for v, d in ochunk["data_vars"].items()
+                if variables is None or v in variables
+            },
+            attrs=ochunk["attrs"],
+        )
+        hchunks.append(chunk)
+
+        if first is None:
+            first = chunk
+        else:
+            if chunk["data_vars"].keys() != first["data_vars"].keys():
+                raise ValueError("State aggregation: chunk fields differ")
+            if chunk["coords"].keys() != first["coords"].keys():
+                raise ValueError("State aggregation: chunk coordinates differ")
+            for name, values in first["coords"].items():
+                if not np.array_equal(
+                    values, chunk["coords"][name], equal_nan=values.dtype.kind in "fcMm"
+                ):
+                    raise ValueError(f"State aggregation: coordinate '{name}' differs")
+
         for name, (dims, values) in first["data_vars"].items():
             dimensions, array = chunk["data_vars"][name]
             if dims != dimensions or values.shape != array.shape:
                 raise ValueError(f"State aggregation: dimensions differ for '{name}'")
+
+    # Empty input cannot provide the structure needed for aggregation.
+    if first is None:
+        raise ValueError("State aggregation: Cannot merge an empty chunk list")
+
     return dict(
         coords=first["coords"].copy(),
         data_vars={
-            name: (dims, np.sum([c["data_vars"][name][1] for c in chunks], axis=0))
+            name: (dims, np.sum([c["data_vars"][name][1] for c in hchunks], axis=0))
             for name, (dims, _) in first["data_vars"].items()
         },
         attrs={
             **first["attrs"],
             **{
-                name: sum(c["attrs"][name] for c in chunks)
+                name: sum(c["attrs"][name] for c in hchunks)
                 for name in ("n_points", "n_states")
                 if name in first["attrs"]
                 and (

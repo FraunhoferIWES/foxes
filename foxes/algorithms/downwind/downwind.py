@@ -830,7 +830,7 @@ class Downwind(Algorithm):
         TypeError
             If ``outputs`` is not a supported output selector.
         ValueError
-            If composed outputs request different calculation points.
+            If outputs produce duplicate final result keys.
 
         Notes
         -----
@@ -851,8 +851,6 @@ class Downwind(Algorithm):
             self.init_model(output)
 
         # collect models:
-        if isinstance(output, OutputList):
-            output.get_calc_points(self)
         mlist, calc_pars = self._collect_farm_models(
             calc_parameters, ambient, output=output
         )
@@ -868,7 +866,21 @@ class Downwind(Algorithm):
         self._print_model_oder(mlist, calc_pars, output)
 
         # get input model data:
+        point_source = None if output is None else output._get_calc_point_source(self)
         model_data, extra_data = self.get_model_data(pop=clear_mem)
+        if output is not None and point_source is not None:
+            source_path, points, _ = point_source
+            if source_path:
+                extra_data = {**extra_data, output.var("point_source"): source_path}
+            # Only farm runs need coordinates alongside the scientific model data.
+            if points.ndim == 2:
+                extra_data = {**extra_data, FC.POINTS: points}
+            else:
+                # The input states may have their own point and component axes.
+                model_data[FC.POINTS] = (
+                    (FC.STATE, self.var(FC.POINT), self.var(FC.XYH)),
+                    points,
+                )
         self.print("\nInput model data:\n\n", model_data, "\n")
         if len(extra_data) > 0:
             self.print("Extra data:")
@@ -951,48 +963,6 @@ class Downwind(Algorithm):
 
         return mlist, calc_pars
 
-    def _launch_parallel_points_calc(
-        self,
-        mlist: PointDataModelList,
-        *data: Dataset,
-        output: Output | None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        """
-        Calculate point chunks and expose collected public point dimensions.
-
-        Parameters
-        ----------
-        mlist
-            Initialized scientific point-model chain.
-        data
-            Model, farm and target input datasets passed to the base algorithm.
-        output
-            Initialized output model or chain; ``None`` disables collection.
-        kwargs
-            Additional base-algorithm engine options.
-
-        Returns
-        -------
-        results
-            Engine-owned output mapping, modified in place only at
-            ``FC.POINT_RESULTS`` when present. Its dataset selects target point
-            zero and drops ``FC.TPOINT``. Any retained ``FC.TARGET`` dimension
-            becomes ``FC.POINT``, preserving supplied point order. Spatial/state
-            aggregation may remove the corresponding dimensions.
-
-        """
-        # Collect target chunks through the same Output lifecycle as farm chunks.
-        results = super()._launch_parallel_points_calc(
-            mlist, *data, output=output, **kwargs
-        )
-        if FC.POINT_RESULTS in results:
-            point_results = results[FC.POINT_RESULTS].sel({FC.TPOINT: 0}, drop=True)
-            if FC.TARGET in point_results.dims:
-                point_results = point_results.rename({FC.TARGET: FC.POINT})
-            results[FC.POINT_RESULTS] = point_results
-        return results
-
     def calc_points(
         self,
         farm_results: Dataset | None,
@@ -1051,15 +1021,19 @@ class Downwind(Algorithm):
             Skip wake effects and calculate ambient results only.
         states_sel
             Unique state-coordinate labels, in requested result order.
-            ``None`` retains all states. Positional ``states_isel`` is rejected.
+            ``None`` retains all input states in their supplied order.
+            Positional ``states_isel`` is rejected.
         clear_mem
             Remove loaded model data when launching the run and finalize
             afterward, even if ``finalize`` is false.
         point_results
-            Precomputed fields on ``(FC.STATE, FC.POINT)``; scientific point
-            calculation is skipped. Locations must be present as ``FC.TARGETS``
-            or the metre-valued ``FV.X``, ``FV.Y`` and ``FV.H`` fields.
-            Input arrays are read, not modified.
+            Precomputed fields on ``(FC.STATE, FC.POINT)`` with unique state
+            labels. Farm and model data are aligned to those labels. Include
+            metre-valued ``FV.X``, ``FV.Y`` and ``FV.H`` fields or packed
+            ``FC.TARGETS`` with a three-component ``FC.XYH`` axis. Locations
+            may be static or state-dependent. Packed locations may include
+            ``FC.TPOINT`` and optional ``FC.TWEIGHTS`` (uniform if omitted).
+            No point science is run and input arrays are not modified.
         ret_dict
             Preserve the result-name mapping even for a single output with
             exactly one result, instead of unwrapping its value.
@@ -1107,6 +1081,10 @@ class Downwind(Algorithm):
         if output is not None:
             self.init_model(output)
 
+        if (point_results is None) == (points is None):
+            raise ValueError(
+                f"{self.name}: Provide exactly one of points or point_results"
+            )
         if not ambient and farm_results is None and point_results is None:
             raise ValueError(
                 f"Cannot calculate point results without farm results for ambient = {ambient}"
@@ -1133,24 +1111,14 @@ class Downwind(Algorithm):
             self._calc_point_vars(mlist)
             if point_results is not None:
                 self.point_vars = list(point_results.data_vars)
-            if farm_results is None:
-                self.farm_vars = []
-            else:
-                self.farm_vars = sorted(
-                    [
-                        v
-                        for v in farm_results.data_vars.keys()
-                        if farm_results[v].dims == (FC.STATE, FC.TURBINE)
-                        or v == FV.WEIGHT
-                    ]
-                )
+            self.farm_vars = sorted(
+                v
+                for v in farm_results.data_vars
+                if farm_results[v].dims == (FC.STATE, FC.TURBINE) or v == FV.WEIGHT
+            )
 
         # welcome:
-        if (point_results is None) == (points is None):
-            raise ValueError(
-                f"{self.name}: Provide exactly one of points or point_results"
-            )
-        elif point_results is not None:
+        if point_results is not None:
             n_points = point_results.sizes[FC.POINT]
         else:
             points = np.asarray(points)
@@ -1165,9 +1133,21 @@ class Downwind(Algorithm):
             )
 
         # subset selections:
+        if point_results is not None:
+            if FC.STATE not in point_results.coords:
+                raise ValueError(
+                    f"{self.name}: Precomputed points require state labels"
+                )
+            point_states = point_results.get_index(FC.STATE)
+            if not point_states.is_unique:
+                raise ValueError(
+                    f"{self.name}: Precomputed point state labels must be unique"
+                )
+            if states_sel is None:
+                states_sel = point_states.tolist()
         state_index = farm_results.get_index(FC.STATE)
-        sel = {} if states_sel is None else {FC.STATE: states_sel}
-        if states_sel is not None:
+        sel = None if states_sel is None else {FC.STATE: states_sel}
+        if sel is not None:
             if not state_index.is_unique:
                 raise ValueError(
                     "Cannot select states by label because the state coordinate "
@@ -1181,12 +1161,13 @@ class Downwind(Algorithm):
         # get input model data:
         model_data, extra_data = self.get_model_data(pop=clear_mem)
         if FC.STATE in model_data.dims and FC.STATE not in model_data.coords:
-            if model_data.sizes[FC.STATE] != len(state_index):
+            labels = self.states.index()
+            if model_data.sizes[FC.STATE] != len(labels):
                 raise ValueError(
-                    "Cannot attach state labels to model data with a different "
-                    "state count"
+                    "Cannot attach algorithm state labels to model data with "
+                    "a different state count"
                 )
-            model_data = model_data.assign_coords({FC.STATE: state_index})
+            model_data = model_data.assign_coords({FC.STATE: labels})
         self.print("\nInput model data:\n\n", model_data, "\n")
         if len(extra_data) > 0:
             self.print("\nExtra data:")
@@ -1204,6 +1185,7 @@ class Downwind(Algorithm):
                 sinds = model_data.coords[FC.STATE]
             else:
                 sinds = None
+            assert points is not None
             point_data = self.new_point_data(points, sinds, n_states=n_states)
             if persist_pdata:
                 point_data = point_data.persist()
@@ -1250,20 +1232,32 @@ class Downwind(Algorithm):
         Returns
         -------
         point_data
-            Dataset using ``FC.TARGET`` instead of ``FC.POINT``. When locations
-            are constructed from coordinate fields, physical variables have
-            ``(FC.STATE, FC.TARGET, FC.TPOINT)`` dimensions with one target
-            point. The caller's dataset is not mutated.
+            Dataset with fields on ``(FC.STATE, FC.TARGET, FC.TPOINT)`` and
+            packed locations. The caller's dataset is not mutated.
 
         Raises
         ------
         ValueError
-            If ``FC.TARGETS`` is absent and any required coordinate field is
-            missing.
+            If required coordinates are missing or packed locations are invalid.
         """
-        # Require actual locations rather than generating replacement points.
+        template = Dataset(
+            coords={d: point_results[d].variable for d in (FC.STATE, FC.POINT)}
+        )
         if FC.TARGETS in point_results:
-            data = point_results.rename({FC.POINT: FC.TARGET})
+            locations = point_results[FC.TARGETS].reset_coords(drop=True)
+            dims = (FC.STATE, FC.POINT, FC.TPOINT, FC.XYH)
+            if not {FC.POINT, FC.XYH} <= set(locations.dims) <= set(dims) or (
+                locations.sizes[FC.XYH] != 3
+            ):
+                raise ValueError(
+                    f"{self.name}: Packed point locations need point and "
+                    "three-component xyh axes, with optional state and target_point axes"
+                )
+            tpoints = locations.sizes.get(FC.TPOINT, 1)
+            template = template.assign_coords({FC.TPOINT: np.arange(tpoints)})
+            if FC.TPOINT in locations.coords:
+                locations = locations.assign_coords({FC.TPOINT: template[FC.TPOINT]})
+            targets = locations.broadcast_like(template).transpose(*dims).variable
         else:
             coordinates = (FV.X, FV.Y, FV.H)
             missing = [v for v in coordinates if v not in point_results]
@@ -1272,34 +1266,63 @@ class Downwind(Algorithm):
                     f"{self.name}: Precomputed point results require coordinates "
                     f"{missing}"
                 )
-            points = np.stack(
-                [
-                    point_results[v]
-                    .broadcast_like(point_results)
-                    .transpose(FC.STATE, FC.POINT)
-                    .to_numpy()
-                    for v in coordinates
-                ],
-                axis=-1,
+            points = self._point_result_locations(point_results, template, coordinates)
+            targets = (
+                self.new_point_data(points, n_states=template.sizes[FC.STATE])[
+                    FC.TARGETS
+                ]
+                .rename({FC.TARGET: FC.POINT})
+                .variable
             )
-            data = self.new_point_data(points, point_results[FC.STATE])
-            template = Dataset(
-                coords={
-                    FC.STATE: point_results[FC.STATE].to_numpy(),
-                    FC.POINT: point_results[FC.POINT].to_numpy(),
-                }
+            tpoints = 1
+            template = template.assign_coords({FC.TPOINT: [0]})
+
+        weights = point_results.get(FC.TWEIGHTS)
+        if not tpoints or (
+            weights is not None
+            and (weights.dims != (FC.TPOINT,) or weights.size != tpoints)
+        ):
+            raise ValueError(f"{self.name}: Invalid target-point axis or weights")
+        data = template.assign(
+            {
+                FC.TARGETS: targets,
+                FC.TWEIGHTS: (FC.TPOINT, np.full(tpoints, 1.0 / tpoints))
+                if weights is None
+                else weights.variable,
+            }
+        )
+        for variable, array in point_results.data_vars.items():
+            if variable in (FC.TARGETS, FC.TWEIGHTS, FV.X, FV.Y, FV.H):
+                continue
+            values = array.reset_coords(drop=True)
+            if FC.TPOINT in values.coords:
+                values = values.assign_coords({FC.TPOINT: template[FC.TPOINT]})
+            data[variable] = (
+                values.broadcast_like(template)
+                .transpose(FC.STATE, FC.POINT, FC.TPOINT)
+                .variable
             )
-            for variable in point_results.data_vars:
-                values = (
-                    point_results[variable]
-                    .reset_coords(drop=True)
-                    .broadcast_like(template)
-                    .transpose(FC.STATE, FC.POINT)
-                )
-                data[variable] = values.rename({FC.POINT: FC.TARGET}).expand_dims(
-                    {FC.TPOINT: [0]}, axis=-1
-                )
-        return data
+        return data.rename({FC.POINT: FC.TARGET})
+
+    @staticmethod
+    def _point_result_locations(
+        point_results: Dataset, template: Dataset, coordinates: tuple[str, str, str]
+    ) -> np.ndarray:
+        """Stack coordinate fields without allocating repeated static locations."""
+        axes = [
+            point_results[name]
+            .broadcast_like(template)
+            .transpose(FC.STATE, FC.POINT)
+            .to_numpy()
+            for name in coordinates
+        ]
+        if template.sizes[FC.STATE] and all(
+            axis.strides[0] == 0
+            or all(np.array_equal(row, axis[0]) for row in axis[1:])
+            for axis in axes
+        ):
+            return np.stack([axis[0] for axis in axes], axis=-1)
+        return np.stack(axes, axis=-1)
 
     def calc_outputs(
         self,
@@ -1320,8 +1343,9 @@ class Downwind(Algorithm):
         ----------
         outputs
             An ``Output`` instance, a name from ``ModelBook.outputs``, or a list
-            of instances and names. Point-dependent children in a composed
-            output must request identical calculation points.
+            of instances and names. The first configured point source in a
+            composed output supplies locations and the default ambient setting
+            for all point-dependent children.
         farm_results
             Precomputed farm fields in original turbine order on
             ``(FC.STATE, FC.TURBINE)``. No farm physics is rerun. Outputs whose
@@ -1346,10 +1370,11 @@ class Downwind(Algorithm):
             Finalize initialized models and the algorithm after execution.
         states_sel
             State-coordinate labels forwarded to farm, point or supplied-result
-            execution. ``None`` retains all states; point execution requires
-            unique labels. Intermediate farm calculations use the same
-            selection; state-dependent requested points are selected from the
-            algorithm's full state index.
+            execution. ``None`` retains the supplied point state order when
+            reusing point results, or the supplied farm state order when using
+            state-dependent requested points. Intermediate farm calculations
+            use the same selection. State-dependent requested points are
+            selected from the algorithm's full state index.
         clear_mem
             Remove loaded model data for execution and finalize afterward,
             even if ``finalize`` is false.
@@ -1357,7 +1382,8 @@ class Downwind(Algorithm):
             Preserve the result-name mapping even for a single output with
             exactly one result, including delegated farm or point calculations.
         kwargs
-            Additional engine or farm/point-calculation options.
+            Additional engine or farm/point-calculation options. For generated
+            point locations, ``ambient`` overrides the source's default.
 
         Returns
         -------
@@ -1376,8 +1402,7 @@ class Downwind(Algorithm):
         TypeError
             If ``outputs`` is not a supported selector.
         ValueError
-            If composed outputs request different grids or supplied point
-            results violate the ``calc_points`` contract.
+            If supplied point results violate the ``calc_points`` contract.
 
         Notes
         -----
@@ -1398,7 +1423,13 @@ class Downwind(Algorithm):
             self.init_model(output)
 
         # prepare:
-        points = output.get_calc_points(self) if point_results is None else None
+        point_source = (
+            output._get_calc_point_source(self) if point_results is None else None
+        )
+        points = None
+        if point_source is not None:
+            _, points, ambient = point_source
+            kwargs.setdefault("ambient", ambient)
         fdata_vars = output.fdata_variables
         need_farm_results = (
             points is not None
@@ -1413,13 +1444,23 @@ class Downwind(Algorithm):
         elif farm_results is not None and FC.STATE not in farm_results.sizes:
             farm_results = farm_results.assign_coords({FC.STATE: self.states.index()})
 
-        # Align state-dependent locations with the selected farm calculation.
-        if points is not None and points.ndim == 3 and states_sel is not None:
-            points = (
-                self.new_point_data(points, self.states.index())
-                .sel({FC.STATE: states_sel})[FC.TARGETS]
-                .to_numpy()[:, :, 0]
-            )
+        # Select the same state labels for coordinates, model and farm data.
+        if points is not None and points.ndim == 3:
+            point_data = self.new_point_data(points, self.states.index())
+            if (
+                states_sel is None
+                and farm_results is not None
+                and FC.STATE in farm_results.coords
+            ):
+                farm_states = farm_results.get_index(FC.STATE)
+                if not farm_states.equals(point_data.get_index(FC.STATE)):
+                    states_sel = farm_states.tolist()
+            if states_sel is not None:
+                points = (
+                    point_data[FC.TARGETS]
+                    .sel({FC.STATE: states_sel})
+                    .to_numpy()[:, :, 0]
+                )
 
         # run calculation without point results:
         if points is None and point_results is None:

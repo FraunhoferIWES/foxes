@@ -21,6 +21,7 @@ rules without overriding them.
 ## Working Protocol
 
 - Ask before implementing when requirements are materially unclear.
+- Consult the user and obtain approval before introducing any new abstraction.
 - Make one focused, logical change at a time.
 - Do not refactor unrelated code or add dependencies without justification.
 - Deliver required tests, documentation, and decision records with the code.
@@ -66,6 +67,8 @@ Raise contextual library exceptions; do not configure application-global
 logging. For code quality, tests, documentation and model lifecycle, follow
 [development](docs/development.md), [docstrings](docs/docstrings.md), and
 [architecture](docs/architecture.md#model-lifecycle).
+Do not use multiple inheritance anywhere in `foxes`; use one base class and
+composition for shared behavior.
 
 ## Before-Release Rules
 

@@ -1,6 +1,7 @@
 foxes.algorithms
 ================
-Algorithms manage the calculation of farm and point results.
+For help choosing and running an algorithm, see the
+:doc:`Algorithms guide <algorithms>`.
 
 .. toctree::
     :maxdepth: 2

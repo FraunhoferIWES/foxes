@@ -24,7 +24,10 @@ are retained, in the configured order. `--nofig` keeps both numerical files;
 
 Quick mode inlines the bundled public WindIO includes before calling the
 WindIO translator and execution APIs with three time steps. It does not exercise
-or require the optional external WindIO YAML loader; normal runs still use it.
+or require the optional external `windIO` YAML loader. The aggregate runner
+reports and skips this example in normal mode if the loader is not installed.
+See the [installation instructions](../../docs/source/parameter_files.md#foxes_windio)
+for normal-mode and direct runs.
 
 The runner executes this input once, in isolation. Quick mode uses bounded local inputs, no downloads or scheduler jobs. Pass `--nofig` to the runner to suppress display; temporary input and output files are removed on success and failure.
 

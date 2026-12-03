@@ -30,14 +30,22 @@ progress at three.
 
 Every example script exposes `main(argv=None)` while retaining CLI launch.
 Tutorials remain monolithic, explicitly excepted from the function-size guideline.
-Each README declares exactly one normal and one quick aggregate command.
+Each README declares one normal action (a command or an explicit skip with a
+reason) and one quick aggregate command.
 `examples/run_all.py` calls scripts and YAML/WindIO APIs directly, once per
 selected directory, using a temporary copy and restoring process/FOXES state.
+The runner closes and reclaims example figures on the main thread before the
+next example can start workers.
+For normal runs, a README can declare required local files with
+`run-all-requires`. Missing declared inputs are reported before the runner
+skips the example; failures during execution still propagate.
 
 `--quick` supplies bounded public or synthetic inputs and local engines.
-ICON-DREAM uses synthetic ICON/EWW files; Slurm retains its normal scheduler
-default but selects a local engine in quick mode. Quick WindIO inlines bundled
+ICON-DREAM uses synthetic ICON/EWW files. The runner skips Slurm in normal
+mode and selects a local engine in quick mode. Scheduler submission requires
+a direct run on a configured cluster. Quick WindIO inlines bundled
 includes and exercises translation/execution without its optional YAML loader.
+Normal runs report and skip the WindIO command if the loader is absent.
 `--nofig` remains independently selectable and suppresses display without
 disabling explicitly requested file outputs.
 

@@ -1,7 +1,8 @@
 import json
-import numpy as np
 from copy import deepcopy
 from typing import Any
+
+import numpy as np
 
 from foxes.core import Turbine, WindFarm
 from foxes.config import get_input_path
@@ -14,41 +15,79 @@ def add_from_json(
     verbosity: int = 1,
     **turbine_parameters: Any,
 ) -> None:
-    """
-    Add turbimes from a json file.
+    """Add turbines from a position-keyed farm layout JSON file.
 
     Parameters
     ----------
     farm
-        The wind farm
+        Farm to receive the turbines.
     file_path
-        Path to the file
+        Path to a layout containing one farm with a ``turbines`` mapping.
     set_farm_name
-        Flag for inferring wind farm name from data
+        Set the farm name from the file's top-level key.
     verbosity
-        The verbosity level, 0 = silent
+        Verbosity level, where zero is silent.
     turbine_parameters
-        Parameters forwarded to `foxes.core.Turbine`
+        Defaults forwarded to :class:`foxes.core.Turbine`.
 
-
+    Raises
+    ------
+    ValueError
+        If the layout does not contain one farm with valid position-keyed
+        turbine records, including legacy name-keyed layouts.
     """
     fpath = get_input_path(file_path)
     if verbosity:
         print("Reading file", fpath)
-    with open(fpath) as f:
-        dict = json.load(f)
+    with open(fpath, encoding="utf-8") as f:
+        layout = json.load(f)
 
-    keys = list(dict.keys())
-    if len(keys) != 1:
-        raise KeyError("Only one wind farm supported by foxes at the moment.")
+    # Validate the new schema before changing the receiving farm.
+    if not isinstance(layout, dict) or len(layout) != 1:
+        raise ValueError(f"{fpath}: Expected exactly one farm in layout JSON")
+    farm_name, farm_layout = next(iter(layout.items()))
+    records = farm_layout.get("turbines") if isinstance(farm_layout, dict) else None
+    if not isinstance(records, dict) or records.keys() != {
+        str(i) for i in range(len(records))
+    }:
+        raise ValueError(
+            f"{fpath}: Expected a 'turbines' mapping keyed by zero-based position. "
+            "Legacy name-keyed layouts must be converted: put the old keys in "
+            "the turbine records' 'name' fields and rekey the records by position."
+        )
+    required = {"id", "name", "UTMX", "UTMY"}
+    for position, record in records.items():
+        if not isinstance(record, dict) or not required <= record.keys():
+            raise ValueError(
+                f"{fpath}: Turbine at position {position} must contain "
+                "'id', 'name', 'UTMX' and 'UTMY'"
+            )
+        context = f"{fpath}: Turbine at position {position}"
+        if type(record["id"]) is not int or not isinstance(record["name"], str):
+            raise ValueError(f"{context} requires an integer 'id' and a string 'name'")
+        for field in ("UTMX", "UTMY", "D", "H"):
+            if field in record:
+                value = record[field]
+                if type(value) not in (int, float) or not (
+                    -float("inf") < value < float("inf")
+                ):
+                    raise ValueError(
+                        f"{context} requires a finite number for '{field}'"
+                    )
+        if "turbine_models" in record:
+            models = record["turbine_models"]
+            if not isinstance(models, list) or not all(
+                isinstance(model, str) for model in models
+            ):
+                raise ValueError(
+                    f"{context} requires a list of strings for 'turbine_models'"
+                )
 
-    farm_name = keys[0]
-    fdict = dict[farm_name]
-
+    # Read positions in farm order, independently of JSON object key order.
     if set_farm_name:
         farm.name = farm_name
-
-    for wt_name, wdict in fdict.items():
+    for position in range(len(records)):
+        wdict = records[str(position)]
         pars = deepcopy(turbine_parameters)
         if "D" in wdict:
             pars["D"] = wdict["D"]
@@ -59,12 +98,11 @@ def add_from_json(
                 "turbine_models", []
             )
 
-        wdict = fdict[wt_name]
         farm.add_turbine(
             Turbine(
                 xy=np.array([wdict["UTMX"], wdict["UTMY"]]),
-                index=wdict.get("id", None),
-                name=wt_name,
+                index=wdict["id"],
+                name=wdict["name"],
                 **pars,
             ),
             verbosity=verbosity,

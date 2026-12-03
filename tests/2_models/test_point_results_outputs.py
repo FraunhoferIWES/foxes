@@ -17,6 +17,8 @@ from foxes.models.outputs import (
     PointResultsCountWriter,
     PointResultsOutput,
     PointResultsPeriodWriter,
+    PointResultsWriter,
+    SliceData,
 )
 
 
@@ -45,7 +47,8 @@ def _chunk(
     points[..., 1] = np.arange(n_tpoints)
     points[..., 2] = 90
     if moving:
-        points[..., 0] += states[:, None, None]
+        offsets = states[:1] if moving == "slab" else states
+        points[..., 0] += offsets[:, None, None]
     fields = {FV.WS: values, FV.AMB_WS: values + 1000, FV.WEIGHT: np.ones(shape)}
     data = TData.from_tpoints(points, np.full(n_tpoints, 1 / n_tpoints), mdata=mdata)
     data.add(FC.STATE, np.asarray(labels)[states], (FC.STATE,))
@@ -62,7 +65,7 @@ def _run(
 ):
     """Feed all engine tiles, incrementally or in one parent update."""
     algo = SimpleNamespace(verbosity=0)
-    results = output.get_initial_output_results(algo)
+    collected = output.get_initial_collected_results(algo)
     pending = foxes.utils.Dict()
     state_edges = np.r_[0, np.cumsum(state_sizes)]
     target_edges = np.r_[0, np.cumsum(target_sizes)]
@@ -82,15 +85,86 @@ def _run(
             for name, payload in calculated.items():
                 pending.setdefault(name, {})[(state, target)] = payload
             if not batched:
-                output.update_results(
-                    algo, len(state_sizes), len(target_sizes), pending, results
+                output.collect_results(
+                    algo, len(state_sizes), len(target_sizes), pending, collected
                 )
     if batched:
-        output.update_results(
-            algo, len(state_sizes), len(target_sizes), pending, results
+        output.collect_results(
+            algo, len(state_sizes), len(target_sizes), pending, collected
         )
-    output.finalize_results(algo, len(state_sizes), len(target_sizes), results)
-    return results
+    return output.finalize_results(algo, len(state_sizes), len(target_sizes), collected)
+
+
+@pytest.mark.parametrize("composition", ["writer-only", "writer-first", "writer-last"])
+@pytest.mark.parametrize("chunk_writer", [False, True])
+def test_writers_release_tiles_only_after_siblings_can_collect(
+    tmp_path, composition, chunk_writer
+):
+    if chunk_writer:
+        writer = PointResultsChunkWriter("points", variables=[FV.WS], out_dir=tmp_path)
+    else:
+        writer = PointResultsCountWriter(
+            "points", 1, variables=[FV.WS], out_dir=tmp_path
+        )
+    keep = composition != "writer-only"
+    if keep:
+        nested = OutputList(outputs=[writer])
+        collector = PointResultsOutput(variables=[FV.AMB_WS])
+        children = (
+            [nested, collector]
+            if composition == "writer-first"
+            else [collector, nested]
+        )
+        output = OutputList(outputs=children)
+    else:
+        output = writer
+    algo = SimpleNamespace(verbosity=0)
+    collected = output.get_initial_collected_results(algo)
+    pending = foxes.utils.Dict()
+    with foxes.Engine.new("numpy", verbosity=0):
+        for state in range(3):
+            for target in range(2):
+                index = (state, target)
+                mdata, tdata, values = _chunk(
+                    np.arange(3),
+                    np.array([state]),
+                    np.array([target]),
+                    key=index,
+                    counts=(3, 2),
+                )
+                payload = output.calculate(algo, mdata, FData(), tdata, values)
+                if keep or not chunk_writer:
+                    tile = payload[FC.POINT_RESULTS]
+                    if chunk_writer:
+                        assert set(tile["values"]) == {FV.AMB_WS}
+                    pending[FC.POINT_RESULTS] = {index: tile}
+                else:
+                    assert not payload
+                output.collect_results(algo, 3, 2, pending, collected)
+
+                assert FC.POINT_RESULTS not in pending
+                assert len(collected.get(FC.POINT_RESULTS, {})) == (
+                    2 * state + target + 1 if keep else 0
+                )
+                assert len(list(tmp_path.glob("*.nc"))) == (
+                    2 * state + target + 1 if chunk_writer else state + target
+                )
+                if not chunk_writer:
+                    tiles = collected[writer.var("file_tiles")]["tiles"]
+                    assert len(tiles) == (1 if target == 0 else 0)
+                    if tiles and keep:
+                        assert tiles[0] is collected[FC.POINT_RESULTS][index]
+        result = output.finalize_results(algo, 3, 2, collected)
+    if keep:
+        assert FV.AMB_WS in result[FC.POINT_RESULTS]
+        assert FV.WS not in result[FC.POINT_RESULTS]
+        np.testing.assert_array_equal(result[FC.POINT_RESULTS][FC.STATE], np.arange(3))
+        np.testing.assert_array_equal(
+            result[FC.POINT_RESULTS][FV.AMB_WS],
+            [[1000, 1010], [1100, 1110], [1200, 1210]],
+        )
+    else:
+        assert not result and not collected
 
 
 def _read_files(directory, prefix="points"):
@@ -176,6 +250,142 @@ def test_composed_collectors_and_writers_select_independent_fields(tmp_path, rev
     assert len(_read_files(tmp_path, "weights")) == 4
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_single_file_writer_composes_with_collector(tmp_path, reverse):
+    outputs = [
+        PointResultsOutput(variables=[FV.WS], out_dir=tmp_path),
+        PointResultsWriter(
+            "selected.nc",
+            variables=[FV.AMB_WS],
+            out_dir=tmp_path,
+            write_nc_pars={"verbosity": 0},
+        ),
+    ]
+    chain = OutputList(outputs=outputs[::-1] if reverse else outputs, out_dir=tmp_path)
+    with foxes.Engine.new("numpy", verbosity=0):
+        result = _run(chain, np.arange(7))
+    assert set(result) == {FC.POINT_RESULTS}
+    assert set(result[FC.POINT_RESULTS].data_vars) == {FV.WS}
+    with xr.open_dataset(tmp_path / "selected.nc") as written:
+        assert set(written.data_vars) == {FV.AMB_WS}
+        assert written.sizes[FC.TPOINT] == 2
+
+
+@pytest.mark.parametrize(
+    "aggregate_points,aggregate_states,key",
+    [
+        (None, False, FC.POINT_RESULTS),
+        (None, True, FC.MEAN_POINT_RESULTS),
+        ("all", False, FC.TOTAL_POINT_RESULTS),
+        ("all", True, FC.MEAN_TOTAL_POINT_RESULTS),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_collectors_extend_one_payload_and_filter_final_fields(
+    aggregate_points, aggregate_states, key, reverse
+):
+    # Final names differ, while intermediate fields and their arrays are shared.
+    options = dict(aggregate_points=aggregate_points, aggregate_states=aggregate_states)
+    outputs = [
+        PointResultsOutput(variables=[variable], result_name_map={key: name}, **options)
+        for variable, name in ((FV.WS, "speed"), (FV.AMB_WS, "ambient"))
+    ]
+    if reverse:
+        outputs.reverse()
+    algo = SimpleNamespace(verbosity=0)
+    mdata, tdata, values = _chunk(np.arange(3), np.arange(3), np.arange(2))
+    payloads = outputs[0].calculate(algo, mdata, FData(), tdata, values)
+    key = outputs[0]._results_key
+    first = payloads[key]
+    variable = outputs[0].variables[0]
+    array = (
+        first["values"][variable]
+        if "values" in first
+        else first["data_vars"][variable][1]
+    )
+    outputs[1].calculate(algo, mdata, FData(), tdata, values, payloads)
+    shared = payloads[key]
+    assert set(payloads) == {key}
+    assert array is (
+        shared["values"][variable]
+        if "values" in shared
+        else shared["data_vars"][variable][1]
+    )
+
+    # Each finalizer selects only its own fields without consuming the buffer.
+    chain = OutputList(outputs=outputs)
+    collected = chain.get_initial_collected_results(algo)
+    chain.collect_results(
+        algo, 1, 1, foxes.utils.Dict({key: {(0, 0): shared}}), collected
+    )
+    results = chain.finalize_results(algo, 1, 1, collected)
+    assert set(collected) == {key}
+    assert set(results["speed"].data_vars) == {FV.WS}
+    assert set(results["ambient"].data_vars) == {FV.AMB_WS}
+    np.testing.assert_allclose(
+        results["ambient"][FV.AMB_WS] - results["speed"][FV.WS], 999.5
+    )
+
+
+@pytest.mark.parametrize("aggregate_points", [None, "all"])
+@pytest.mark.parametrize("aggregate_states", [False, True])
+@pytest.mark.parametrize("ambient_vars", [False, True])
+def test_unrestricted_point_collector_keeps_its_filters_with_a_sibling(
+    aggregate_points, aggregate_states, ambient_vars
+):
+    options = dict(aggregate_points=aggregate_points, aggregate_states=aggregate_states)
+    collector = PointResultsOutput(
+        ambient_vars=ambient_vars, waked_vars=not ambient_vars, **options
+    )
+    excluded = FV.WS if ambient_vars else FV.AMB_WS
+    sibling = PointResultsOutput(
+        variables=[excluded],
+        result_name_map={collector._results_key: "sibling"},
+        **options,
+    )
+    labels = np.arange(7)
+    expected = _run(collector, labels)
+    result = _run(OutputList(outputs=[collector, sibling]), labels)
+    xr.testing.assert_identical(
+        result[collector._results_key], expected[collector._results_key]
+    )
+    assert set(result["sibling"].data_vars) == {excluded}
+
+
+@pytest.mark.parametrize("aggregate_points", [None, "all"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mean_interval_writer_shares_collector_fields(
+    tmp_path, aggregate_points, reverse
+):
+    # Interval statistics are retained standalone; mixed consumers share histories.
+    options = dict(aggregate_states=True, aggregate_points=aggregate_points)
+    collector = PointResultsOutput(variables=[FV.WS], **options)
+    writer = PointResultsCountWriter(
+        "points",
+        3,
+        variables=[FV.AMB_WS],
+        out_dir=tmp_path,
+        write_nc_pars={"verbosity": 0},
+        **options,
+    )
+    outputs = [collector, writer]
+    with foxes.Engine.new("numpy", verbosity=0):
+        result = _run(
+            OutputList(outputs=outputs[::-1] if reverse else outputs), np.arange(7)
+        )
+    assert set(result[collector._results_key].data_vars) == {FV.WS}
+    datasets = _read_files(tmp_path)
+    assert len(datasets) == 3
+    for data, mean in zip(datasets, (100, 400, 600)):
+        expected = mean + 1000 + np.arange(2)
+        if aggregate_points is None:
+            expected = expected[None, :] + np.arange(3)[:, None] * 10
+        else:
+            expected = expected + 10
+        np.testing.assert_allclose(data[FV.AMB_WS], expected)
+        assert set(data.data_vars) == {FV.AMB_WS}
+
+
 @pytest.mark.parametrize(
     "ambient,waked,expected",
     [
@@ -194,7 +404,7 @@ def test_collector_filters_ambient_and_waked_fields(tmp_path, ambient, waked, ex
     )
     result = _run(output, np.arange(7))[FC.POINT_RESULTS]
     assert set(result.data_vars) == expected
-    assert dict(result.sizes) == {FC.STATE: 7, FC.TARGET: 3, FC.TPOINT: 2}
+    assert dict(result.sizes) == {FC.STATE: 7, FC.POINT: 3}
 
 
 def test_collector_preserves_string_state_labels(tmp_path):
@@ -203,6 +413,45 @@ def test_collector_preserves_string_state_labels(tmp_path):
     result = _run(output, labels)[FC.POINT_RESULTS]
     np.testing.assert_array_equal(result[FC.STATE], labels)
     assert not result.data_vars
+
+
+@pytest.mark.parametrize("moving", [False, "slab"])
+def test_public_point_assembly_retains_only_selected_storage(moving):
+    labels = np.array([f"state-{i}" for i in range(7)])
+    output = PointResultsOutput(variables=[FV.WS])
+    result = _run(output, labels, moving=moving, n_tpoints=8)[FC.POINT_RESULTS]
+    np.testing.assert_array_equal(result[FC.STATE], labels)
+    np.testing.assert_array_equal(result[FC.POINT], [10, 11, 12])
+    offset = np.array([0, 0, 2, 3, 3, 3, 3]) if moving else np.zeros(7)
+    np.testing.assert_array_equal(result[FV.X], offset[:, None] + [0, 20, 40])
+    np.testing.assert_array_equal(
+        result[FV.WS], np.arange(7)[:, None] * 100 + [0.5, 10.5, 20.5]
+    )
+    for variable in (FV.X, FV.Y, FV.H, FV.WS):
+        assert result[variable].dims == (FC.STATE, FC.POINT)
+        values = result[variable].to_numpy()
+        is_static_coordinate = not moving and variable != FV.WS
+        if is_static_coordinate:
+            assert values.strides[0] == 0
+            assert not values.flags.writeable
+        backing = values
+        while isinstance(backing.base, np.ndarray):
+            backing = backing.base
+        expected_size = 3 * values.itemsize
+        expected_size *= 1 if is_static_coordinate else len(labels)
+        expected_size *= 1 if variable == FV.WS else 3
+        assert backing.nbytes == expected_size
+
+
+def test_public_point_mean_discards_unused_target_point_storage():
+    output = PointResultsOutput(variables=[FV.WS], aggregate_states=True)
+    result = _run(output, np.arange(7), n_tpoints=8)[FC.MEAN_POINT_RESULTS]
+    values = result[FV.WS].to_numpy()
+    np.testing.assert_allclose(values, [300.5, 310.5, 320.5])
+    backing = values
+    while isinstance(backing.base, np.ndarray):
+        backing = backing.base
+    assert backing.nbytes == values.nbytes
 
 
 def test_chunk_writer_uses_exact_tdata_tiles_and_file_options(tmp_path):
@@ -381,12 +630,12 @@ def test_buffered_writer_rejects_duplicate_or_invalid_tiles(tmp_path, key):
     mdata, tdata, values = _chunk(np.arange(2), np.arange(2), np.arange(1))
     calculated = output.calculate(algo, mdata, FData(), tdata, values)
     name, payload = next(iter(calculated.items()))
-    results = output.get_initial_output_results(algo)
-    output.update_results(
+    results = output.get_initial_collected_results(algo)
+    output.collect_results(
         algo, 1, 2, foxes.utils.Dict({name: {(0, 0): payload}}), results
     )
     with pytest.raises(ValueError, match="Unexpected point chunk"):
-        output.update_results(
+        output.collect_results(
             algo, 1, 2, foxes.utils.Dict({name: {key: payload}}), results
         )
 
@@ -398,8 +647,8 @@ def test_buffered_writer_rejects_missing_target_tile(tmp_path):
     name, payload = next(
         iter(output.calculate(algo, mdata, FData(), tdata, values).items())
     )
-    results = output.get_initial_output_results(algo)
-    output.update_results(
+    results = output.get_initial_collected_results(algo)
+    output.collect_results(
         algo, 1, 2, foxes.utils.Dict({name: {(0, 0): payload}}), results
     )
     with pytest.raises(ValueError, match="Missing point result chunks"):
@@ -466,12 +715,10 @@ def test_point_writer_inherits_or_overrides_write_verbosity(
     options = {} if output_verbosity is None else {"verbosity": output_verbosity}
     writer = PointResultsChunkWriter("points", out_dir=tmp_path, write_nc_pars=options)
     mdata, tdata, values = _chunk(np.arange(2), np.arange(2), np.arange(1))
-    assert (
-        writer.calculate(
-            SimpleNamespace(verbosity=level), mdata, FData(), tdata, values
-        )
-        == {}
+    results = writer.calculate(
+        SimpleNamespace(verbosity=level), mdata, FData(), tdata, values
     )
+    assert not results
     assert calls == [
         {"verbosity": level if output_verbosity is None else output_verbosity}
     ]
@@ -544,6 +791,37 @@ def _algorithm(algorithm_type="Downwind"):
         wake_models=["Jensen_linear_k007"],
         verbosity=0,
     )
+
+
+def test_generated_ambient_slice_matches_between_entry_points():
+    algo = _algorithm()
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=2, verbosity=0
+    ):
+        farm = algo.calc_farm()
+        outputs = [
+            SliceData(
+                ambient=True,
+                grid_pars={
+                    "n_img_points": (2, 2),
+                    "xspace": 500,
+                    "yspace": 90,
+                    "z": 90,
+                },
+            ),
+            PointResultsOutput(variables=[FV.WS, FV.AMB_WS]),
+        ]
+        from_farm = algo.calc_farm(outputs=outputs)[FC.POINT_RESULTS]
+        from_outputs = algo.calc_outputs(outputs=outputs, farm_results=farm)[
+            FC.POINT_RESULTS
+        ]
+        waked = algo.calc_outputs(outputs=outputs, farm_results=farm, ambient=False)[
+            FC.POINT_RESULTS
+        ]
+    assert from_farm[FV.WS].dims == (FC.STATE, FC.POINT)
+    xr.testing.assert_allclose(from_farm, from_outputs)
+    np.testing.assert_allclose(from_outputs[FV.WS], from_outputs[FV.AMB_WS])
+    assert (waked[FV.WS] < waked[FV.AMB_WS]).any()
 
 
 @pytest.mark.parametrize("algorithm_type", ["Downwind", "Iterative"])

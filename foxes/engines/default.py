@@ -217,7 +217,7 @@ class DefaultEngine(Engine):
         calculation: _Calculation,
         algo: Algorithm,
         model: DataCalcModel | None,
-        results: Dict[str, Any],
+        collected_results: Dict[str, Any],
         model_data: Dataset | None = None,
         farm_data: Dataset | None = None,
         point_data: Dataset | None = None,
@@ -266,11 +266,11 @@ class DefaultEngine(Engine):
         calculation.backend_calculation = backend_calculation
         calculation.backend = e
         calculation.new_chunk_store = backend_calculation.new_chunk_store
-        results = e._run_calculation(
+        collected_results = e._run_calculation(
             backend_calculation,
             algo,
             model,
-            results,
+            collected_results,
             model_data,
             farm_data,
             point_data,
@@ -283,4 +283,4 @@ class DefaultEngine(Engine):
         )
         calculation.n_chunks_states = backend_calculation.n_chunks_states
         calculation.n_chunks_targets = backend_calculation.n_chunks_targets
-        return results
+        return collected_results

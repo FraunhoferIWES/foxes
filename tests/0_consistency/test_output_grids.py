@@ -57,6 +57,29 @@ def test_grid_coordinates_are_static(farm_results, orientation):
     np.testing.assert_allclose(grid_points, expected, atol=1e-12)
 
 
+@pytest.mark.parametrize("plane", ["xy", "xz", "yz"])
+@pytest.mark.parametrize("state_mean", [False, True])
+def test_grid_coordinates_convert_to_xarray(farm_results, plane, state_mean):
+    grid = getattr(grids, f"get_grid_{plane}")(farm_results, n_img_points=(2, 3))
+    values = np.arange(18).reshape(3, 6)
+    points = xr.Dataset(
+        {FV.WS: ((FC.STATE, FC.POINT), values)},
+        coords={FC.STATE: farm_results[FC.STATE]},
+    )
+    result = grids.data2xr(*grid[:3], points, state_mean=state_mean)
+    normal = next(axis for axis in "xyz" if axis not in plane)
+    assert result.attrs[normal] == grid["xyz".index(normal)]
+    dims = tuple(reversed(plane))
+    expected = values.reshape(3, 2, 3).transpose(0, 2, 1)
+    if state_mean:
+        expected = expected.mean(axis=0)
+    else:
+        dims = (FC.STATE, *dims)
+        np.testing.assert_array_equal(result[FC.STATE], points[FC.STATE])
+    assert result[FV.WS].dims == dims
+    np.testing.assert_array_equal(result[FV.WS], expected)
+
+
 def test_xy_grid_memory_does_not_scale_with_states(monkeypatch):
     original_zeros = np.zeros
 
@@ -101,6 +124,20 @@ def test_selected_states_determine_xy_bounds(farm_results):
     np.testing.assert_allclose(y_pos, [18.0, 20.0, 22.0])
     assert z_pos == 90.0
     assert grid_points.shape == (6, 3)
+
+
+@pytest.mark.parametrize("orientation", ["xy", "xz", "yz"])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_grid_selects_scalar_datetime_position(farm_results, orientation, duplicate):
+    labels = pd.date_range("2020", periods=3).to_numpy(copy=True)
+    if duplicate:
+        labels[1] = labels[0]
+    farm_results = farm_results.assign_coords({FC.STATE: labels})
+    grid = getattr(grids, f"get_grid_{orientation}")
+    expected = grid(farm_results.isel({FC.STATE: [1]}), n_img_points=(2, 3))
+    selected = grid(farm_results, n_img_points=(2, 3), states_isel=np.int64(1))
+    for actual, reference in zip(selected, expected):
+        np.testing.assert_array_equal(actual, reference)
 
 
 @pytest.fixture

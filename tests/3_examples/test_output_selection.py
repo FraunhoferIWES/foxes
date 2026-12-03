@@ -1,8 +1,12 @@
 """CLI and harness contracts without rerunning the example calculations."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import gc
 from pathlib import Path
 from shutil import copytree
+from threading import get_ident
+import weakref
 
 import matplotlib.pyplot as plt
 import pytest
@@ -26,7 +30,7 @@ DEFAULT_OUTPUTS = {
     "compare_rotors_pwakes": ["comparison"],
     "compare_wakes": ["cross_sections", "centreline"],
     "dyn_wakes": [],
-    "field_data_nc": ["slices", "flow_plot_xy_mean"],
+    "field_data_nc": ["flow_plot_xy_mean"],
     "gaussian_lookup_partial_wakes": [],
     "induction": ["flow_plot_xy_states"],
     "power_mask": ["state_turbine_map"],
@@ -160,8 +164,8 @@ def test_runner_propagates_verbosity_without_overriding_explicit_choice(
     from types import SimpleNamespace
 
     options = []
-    monkeypatch.setattr(
-        RUNNER, "command", lambda *args: ["python", "run.py", *explicit]
+    (tmp_path / "README.md").write_text(
+        f"<!-- run-all: {' '.join(['python', 'run.py', *explicit])} -->\n"
     )
     monkeypatch.setattr(
         RUNNER, "_load", lambda path: SimpleNamespace(main=options.extend)
@@ -227,6 +231,10 @@ def test_yaml_runner_preserves_explicit_verbosity(
 ):
     import importlib
 
+    if kind == "windio":
+        (tmp_path / "windIO.py").touch()
+        monkeypatch.syspath_prepend(str(tmp_path))
+
     calls = []
     module = importlib.import_module(
         f"foxes.input.yaml.{kind}.{kind}"
@@ -236,10 +244,8 @@ def test_yaml_runner_preserves_explicit_verbosity(
     monkeypatch.setattr(
         module, f"foxes_{kind}", lambda *args, **kwargs: calls.append(kwargs)
     )
-    monkeypatch.setattr(
-        RUNNER,
-        "command",
-        lambda *args: [f"foxes_{kind}", "inputs.yaml", *explicit],
+    (tmp_path / "README.md").write_text(
+        f"<!-- run-all: {' '.join([f'foxes_{kind}', 'inputs.yaml', *explicit])} -->\n"
     )
     RUNNER.run_example(tmp_path, nofig=True, verbosity=level)
     expected = level if not explicit else int(explicit[-1].split("=")[-1])
@@ -332,6 +338,26 @@ def test_isolation_preserves_existing_figures(tmp_path):
         assert set(plt.get_fignums()) == baseline | {figure.number}
     finally:
         plt.close(figure)
+
+
+def test_isolation_reclaims_closed_figure_on_main_thread(tmp_path):
+    """Release figure cycles before a worker can run their finalizers."""
+    finalized = []
+    owner = get_ident()
+    gc_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        with RUNNER.isolated_example(tmp_path, nofig=False):
+            figure = plt.figure()
+            reference = weakref.ref(figure, lambda _: finalized.append(get_ident()))
+            plt.close(figure)
+            del figure
+            assert reference() is not None
+        assert reference() is None
+        assert finalized == [owner]
+    finally:
+        if gc_enabled:
+            gc.enable()
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.parent.name)
@@ -582,6 +608,22 @@ def test_yaml_pyplot_is_headless(monkeypatch, tmp_path):
     assert storage == {"$fig": None, "$ax": None}
     assert not list(tmp_path.iterdir())
     assert set(plt.get_fignums()) == before
+
+
+def test_yaml_pyplot_rejects_background_thread(monkeypatch):
+    from foxes.input.yaml.dict import run_outputs
+    from foxes.utils import Dict
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A worker attempted to create a YAML figure")
+
+    monkeypatch.setattr(plt, "subplots", forbidden)
+    definition = Dict(
+        outputs=[Dict(output_type="plt", functions=[Dict(function="subplots")])]
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(RuntimeError, match="YAML Matplotlib output.*main thread"):
+            pool.submit(run_outputs, definition, verbosity=0).result()
 
 
 def test_unsupported_example_command_is_explicit(tmp_path):

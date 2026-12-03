@@ -17,6 +17,8 @@ Keep GIF, MP4, turbine-animation and chunk-animation presets noninteractive.
 Direct plotting and animation constructors continue to default to `show=False`.
 Static layout, flow and rose model-book presets continue to enable display.
 Users may explicitly enable animation playback outside tests.
+Figure-producing outputs and YAML Matplotlib calls require the main thread,
+whether or not display is enabled. Worker chunks produce numerical data only.
 
 Configure every pytest model-book preset and output factory with `show=False`.
 Guard the shared output display hook against enabled display during tests.
@@ -38,6 +40,7 @@ guard; ordinary library defaults remain intact.
 ## Verification
 
 Noninteractive tests cover direct construction, configured presets and named
-execution, threaded rendering, numerical modes, no-figure suppression, frame
+execution, main-thread rendering with threaded engines, numerical modes,
+no-figure suppression, frame
 rates, real GIF contents and figure cleanup. Source checks reject enabled
 `show` settings in tests.

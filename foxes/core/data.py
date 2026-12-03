@@ -659,7 +659,7 @@ class Data(Dict[str, np.ndarray]):
             Function f(data, dims) that manipulates
             the data and dims dicts before construction
         s_states
-            Optional slice object for states
+            Optional state selection, applied before materializing array values.
         copy
             Copy array storage independently of the dataset. Zero-stride axes
             remain broadcast views rather than materialized repetitions.
@@ -691,13 +691,12 @@ class Data(Dict[str, np.ndarray]):
                 else storage
             )
 
+        # Select lazy arrays before converting them to NumPy, including coordinates.
+        if s_states is not None and FC.STATE in ds.dims:
+            ds = ds.isel({FC.STATE: s_states})
         for c, d in ds.coords.items():
             c_name = str(c)
-            if c_name == FC.STATE:
-                s = np.s_[:] if s_states is None else s_states
-                data[c_name] = _copy(d.to_numpy()[s])
-            else:
-                data[c_name] = _copy(d.to_numpy())
+            data[c_name] = _copy(d.to_numpy())
             dims[c_name] = tuple(str(dd) for dd in d.dims)
 
         for v, d in ds.data_vars.items():
@@ -707,8 +706,7 @@ class Data(Dict[str, np.ndarray]):
                     raise ValueError(
                         f"Expecting coordinate '{FC.STATE}' at position 0 for data variable '{v_name}', got {d.dims}"
                     )
-                s = np.s_[:] if s_states is None else s_states
-                data[v_name] = _copy(d.to_numpy()[s])
+                data[v_name] = _copy(d.to_numpy())
                 dims[v_name] = tuple(str(dd) for dd in d.dims)
                 if n_states is None or n_states == 1:
                     n_states = data[v_name].shape[0]
@@ -1062,17 +1060,32 @@ class TData(Data):
     target points.
     """
 
-    def __init__(self, *args: Any, name: str = "tdata", **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        name: str = "tdata",
+        targets_i0: int = 0,
+        n_targets_total: int | None = None,
+        **kwargs: Any,
+    ) -> None:
         """
         Parameters
         ----------
         args
             Arguments for the base class
         name
-            The data name
+            The data container name.
+        targets_i0
+            Position of the first target of this contiguous engine tile,
+            independent of its coordinate label.
+        n_targets_total
+            Total number of targets in the run. ``None`` uses this container's
+            target count instead.
         kwargs
-            Arguments for the base class
+            Arguments for the base class.
         """
+        self.__targets_i0 = targets_i0
+        self.__n_targets_total = n_targets_total
         super().__init__(*args, loop_dims=[FC.STATE, FC.TARGET], name=name, **kwargs)  # type: ignore[misc]
 
     def _run_entry_checks(
@@ -1213,6 +1226,32 @@ class TData(Data):
             return None
         else:
             return self[FC.TARGET][0]
+
+    def target_index(self, index: int) -> int | None:
+        """Resolve an input target position in a contiguous engine tile.
+
+        For standalone containers, including subsets created outside the engine,
+        positions refer to the container's own target axis.
+
+        Parameters
+        ----------
+        index
+            Zero-based position in input order. Negative positions count from
+            the end of the input target axis.
+
+        Returns
+        -------
+        local_index
+            Tile-local position, or ``None`` when the target is not in this tile.
+        """
+        if index < 0:
+            index += (
+                self.n_targets
+                if self.__n_targets_total is None
+                else self.__n_targets_total
+            )
+        local_index = index - self.__targets_i0
+        return local_index if 0 <= local_index < self.n_targets else None
 
     def get_targets_subset(self, sel_targets: Any) -> TData:
         """

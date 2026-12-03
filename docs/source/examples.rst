@@ -83,9 +83,16 @@ figure-less selection:
     uv run python examples/run_all.py --quick --nofig --include quickstart
 
 ``--quick`` uses small local inputs and local engines; ``--nofig`` independently
-disables image outputs. The runner works in temporary copies and removes
-generated files afterward. Run an individual script directly when you want to
-retain its output files.
+disables image outputs. In normal mode, the runner reports and skips
+``icon_dream`` if its prepared ICON-DREAM or EuroWindWake files are missing.
+Normal runs also skip ``timeseries_slurm`` rather than submitting jobs;
+quick runs execute it locally with NumPy. The runner also reports and skips
+``windio`` in normal mode if its optional ``windIO`` loader is not installed;
+quick mode does not need the loader. The runner works in temporary copies and
+removes generated files afterward. Run an individual script directly when you
+want to retain its output files.
+
+.. _example-notebooks:
 
 Notebooks
 ---------
@@ -94,20 +101,13 @@ The following examples are jupyter notebooks,
 available in the `notebooks <https://github.com/FraunhoferIWES/foxes/tree/main/notebooks>`_
 folder of the `foxes <https://github.com/FraunhoferIWES/foxes>`_ github repository.
 
-Start with :doc:`the practical output guide <notebooks/outputs>` for collecting
-turbine metrics, weighted farm/cluster summaries, point results, layout/rose/flow
-plots, NetCDF writer policies and a small GIF. It uses synthetic conditions and
-a packaged turbine curve, reuses calculated results and cleans temporary files.
+Start with the :doc:`output gallery <notebooks/outputs>` to see layouts, heat
+maps, wind roses, turbine and rotor plots, wake slices, and movies. It uses a
+small synthetic wind farm so you can run it without downloading wind data.
+See the :doc:`Outputs guide <outputs>` for numerical results and NetCDF files.
 
-The dynamic-wake, timelines and sequential notebooks configure the same
-model-book animation outputs and display their saved GIF files. Temporary output
-directories are cleaned after display. The sequential notebook preserves its
-600 ms frame interval using ``fps=5 / 3``. The timelines notebook uses state
-and point chunking, like the script.
-Dynamic-wake and timelines calculations retain keyed ``farm_results_all`` first,
-then create animations through ``calc_outputs`` with those farm results.
-The output guide demonstrates stable keyed returns and ``nofig=True`` suppression
-before point-grid requests, using results-oriented terminology.
+The dynamic-wake, timelines and sequential notebooks show how to animate
+calculations that follow a time series.
 
     .. toctree::
         :titlesonly:

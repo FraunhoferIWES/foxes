@@ -89,7 +89,7 @@ def _get_layout_data(
 
 def _get_layout_dict(
     farm: WindFarm, fres: Dataset | None, algo: Algorithm | None, output: Any
-) -> dict[str, dict[str, dict[str, Any]]]:
+) -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
     """Collect projected turbine positions in the layout JSON schema.
 
     Parameters
@@ -106,20 +106,36 @@ def _get_layout_dict(
     Returns
     -------
     layout
-        New mapping keyed by farm name, then turbine name or stringified index.
+        Mapping keyed by farm name, then ``"turbines"``, then the stringified
+        zero-based farm position. Turbine names need not be unique.
         Records contain ``id``, ``name``, ``UTMX`` and ``UTMY`` in metres;
         hub heights are not included.
+
+    Raises
+    ------
+    ValueError
+        If the projected coordinates are not finite.
     """
     positions = _get_layout_data(farm, fres, algo, output)
-    layout: dict[str, dict[str, dict[str, Any]]] = {farm.name: {}}
-    for turbine, position in zip(farm.turbines, positions):
-        layout[farm.name][turbine.name or str(turbine.index)] = {
-            "id": turbine.index,
-            "name": turbine.name,
-            "UTMX": position[0],
-            "UTMY": position[1],
+    if not np.all(np.isfinite(positions[:, :2])):
+        raise ValueError(
+            f"WindFarm '{farm.name}': Layout JSON requires finite coordinates"
+        )
+    return {
+        farm.name: {
+            "turbines": {
+                str(index): {
+                    "id": turbine.index,
+                    "name": turbine.name,
+                    "UTMX": position[0],
+                    "UTMY": position[1],
+                }
+                for index, (turbine, position) in enumerate(
+                    zip(farm.turbines, positions)
+                )
+            }
         }
-    return layout
+    }
 
 
 def _get_figure(
@@ -158,7 +174,8 @@ def _get_figure(
         Executing output supplying ``nofig``, ``D`` and layout-source options.
     color_by
         Turbine-only field, farm/cluster labels, or a field prefixed by
-        ``mean_``, ``sum_``, ``min_`` or ``max_``. Means use literal weights.
+        ``mean_``, ``sum_``, ``min_`` or ``max_``. Means use literal weights
+        and ignore zero-weight samples.
     fontsize
         Turbine annotation size in points.
     figsize
@@ -170,10 +187,11 @@ def _get_figure(
         Explicit title; ``None`` derives it from the farm unless suppressed
         by wind-farm annotations or automatic reference-point styling.
     fig
-        Figure whose first axes is reused when ``ax`` is absent. ``None``
-        creates a new figure and subplot, regardless of ``ax``.
+        Figure whose first axes is reused when ``ax`` is absent. If neither
+        is supplied, creates a new figure and subplot.
     ax
-        Caller-owned axes used when ``fig`` is supplied; not cleared or replaced.
+        Caller-owned axes, not cleared or replaced. A supplied ``fig`` must
+        own these axes.
     normalize_D
         Divide projected coordinates and physical radii by a uniform diameter.
         Longitude and latitude coordinates are not normalized.
@@ -181,7 +199,8 @@ def _get_figure(
         Include the marker collection with the returned axes.
     bargs
         Copied boundary options. ``boundary`` overrides the plotted geometry;
-        ``None`` suppresses it without changing farm bounds.
+        ``None`` suppresses it without changing farm bounds. Projected
+        boundaries are omitted in geographic figures.
     legend_labels
         Color-to-label mapping for an upper-left legend; not modified.
         Named reference-point turbines receive red markers and automatic labels
@@ -210,6 +229,7 @@ def _get_figure(
     ValueError
         If physical radii are combined with geographic coordinates, required
         diameters are invalid, normalization needs nonuniform diameters,
+        the supplied axes do not belong to the supplied figure,
         coloring lacks results, or weight dimensions are unsupported.
     KeyError
         If ``color_by`` is unknown.
@@ -219,6 +239,7 @@ def _get_figure(
     if true_turbine_radii and lonlat:
         raise ValueError("True turbine radii are not available for lon/lat plots")
     data = _get_layout_data(farm, fres, algo, output, lonlat=lonlat)
+    normalize_D = normalize_D and not lonlat
     diameter, diameters = _layout_diameters(
         farm, fres, algo, output, normalize_D, true_turbine_radii
     )
@@ -232,8 +253,8 @@ def _get_figure(
     )
     x = None
     if farm.n_turbines:
-        x = data[:, 0] / diameter if normalize_D and not lonlat else data[:, 0]
-        y = data[:, 1] / diameter if normalize_D and not lonlat else data[:, 1]
+        x = data[:, 0] / diameter if normalize_D else data[:, 0]
+        y = data[:, 1] / diameter if normalize_D else data[:, 1]
         options, title, legend_labels = _reference_markers(
             farm, color_by, kwargs, title, legend_labels
         )
@@ -249,7 +270,7 @@ def _get_figure(
         )
         _annotate_turbines(farm, ax, x, y, annotate, fontsize, anno_delx, anno_dely)
     _decorate_layout(farm, ax, bargs, title, annotate, diameter, normalize_D, lonlat)
-    if x is None or (min(x) != max(x) and min(y) != max(y)):
+    if true_turbine_radii or x is None or (min(x) != max(x) and min(y) != max(y)):
         ax.set_aspect("equal", adjustable="box")
     ax.autoscale_view(tight=True)
     if color_by is not None and not categorical:
@@ -295,7 +316,32 @@ def _decorate_layout(
     if bargs is not None:
         options.update(bargs)
     boundary = options.pop("boundary", farm.boundary)
-    if boundary is not None:
+    if boundary is not None and not lonlat:
+        # Convert boundary artists from metres to the same units as the turbines.
+        if normalize_D:
+            from matplotlib.transforms import Affine2D
+
+            assert diameter is not None
+            scale = Affine2D().scale(1.0 / diameter)
+            for name in ("pars_boundary", "pars_distance"):
+                style = dict(options.get(name) or {})
+                style["transform"] = scale + style.get("transform", ax.transData)
+                options[name] = style
+            distance = options["pars_distance"]
+            if options["fill_mode"] is not None:
+                # The geometry renderer expects its fill limits in metres.
+                limits = np.array([ax.get_xlim(), ax.get_ylim()]).T * diameter
+                p_min = np.asarray(distance.get("p_min", boundary.p_min()), dtype=float)
+                p_max = np.asarray(distance.get("p_max", boundary.p_max()), dtype=float)
+                if not (np.all(np.isfinite(p_min)) and np.all(np.isfinite(p_max))):
+                    inverse = boundary.inverse()
+                    for i, complement in enumerate((inverse.p_min(), inverse.p_max())):
+                        finite = np.isfinite(complement)
+                        extend = np.minimum if i == 0 else np.maximum
+                        extend(limits[i], complement, out=limits[i], where=finite)
+                    p_min = np.where(np.isfinite(p_min), p_min, limits[0])
+                    p_max = np.where(np.isfinite(p_max), p_max, limits[1])
+                distance.update(p_min=p_min.copy(), p_max=p_max.copy())
         boundary.add_to_figure(ax, **options)
     if title is not None or annotate != 3:
         automatic = (
@@ -340,7 +386,7 @@ def _write_plot(
     fontsize: int = 8,
     **kwargs: Any,
 ) -> None:
-    """Save a layout figure, then optionally display it, and always close it.
+    """Save a layout figure, then optionally display it.
 
     Parameters
     ----------
@@ -361,8 +407,8 @@ def _write_plot(
 
     Notes
     -----
-    Disabled figures perform no I/O. Saving precedes display. The figure is
-    closed even when saving or display fails, including caller-supplied figures.
+    Disabled figures perform no I/O. Saving precedes display. The layout
+    output closes only figures it opened.
     """
     if output.nofig:
         return
@@ -372,10 +418,9 @@ def _write_plot(
     fig = ax.get_figure()
     name = file_name if file_name is not None else farm.name + ".png"
     path = output.get_fpath(name)
-    try:
-        fig.savefig(path, bbox_inches="tight")
-        output._show_figures()
-    finally:
+    fig.savefig(path, bbox_inches="tight")
+    output._show_figures()
+    if kwargs.get("fig") is None and kwargs.get("ax") is None:
         plt.close(fig)
 
 
@@ -405,17 +450,14 @@ def _write_xyh(
     Notes
     -----
     Rows contain x, y and hub height in metres. Geographic farms prepend
-    longitude, latitude and geographic-mode hub height, while retaining the
-    established ``lon lat x y h`` header.
+    longitude and latitude in degrees.
     """
     name = file_path if file_path is not None else farm.name + ".xyh"
     data = _get_layout_data(farm, fres, algo, output, lonlat=False)
     if not farm.has_lonlat():
         np.savetxt(name, data, header="x y h")
     else:
-        data = np.concatenate(
-            (_get_layout_data(farm, fres, algo, output, lonlat=True), data), axis=1
-        )
+        data = np.concatenate((farm.lonlat, data), axis=1)
         np.savetxt(name, data, header="lon lat x y h")
 
 
@@ -486,7 +528,7 @@ def _get_dataframe(
         np.round(data[:, 1], 4),
         np.round(data[:, 2], 2),
     )
-    _fill_turbine_geometry(farm, algo, layout)
+    _fill_turbine_geometry(farm, fres, algo, output, layout)
     if type_col is not None:
         type_algo = algo if type_algo is None else type_algo
         if type_algo is None or type_algo.farm_controller.turbine_types is None:
@@ -502,7 +544,11 @@ def _get_dataframe(
 
 
 def _fill_turbine_geometry(
-    farm: WindFarm, algo: Algorithm | None, layout: pd.DataFrame
+    farm: WindFarm,
+    fres: Dataset | None,
+    algo: Algorithm | None,
+    output: Any,
+    layout: pd.DataFrame,
 ) -> None:
     """Fill unresolved hub heights and rotor diameters in a layout table.
 
@@ -510,8 +556,12 @@ def _fill_turbine_geometry(
     ----------
     farm
         Farm supplying turbine-instance or model-resolved geometry.
+    fres
+        Selected layout geometry, including rotor diameter when supplied.
     algo
         Initialized algorithm for geometry lookup, or ``None`` for instances.
+    output
+        Executing output supplying the geometry source.
     layout
         Table modified in place. If any height is NaN, replace all heights;
         rotor diameters are always populated. Model values use two decimals.
@@ -522,11 +572,12 @@ def _fill_turbine_geometry(
             if algo is not None
             else [turbine.H for turbine in farm.turbines]
         )
-    layout["D"] = (
-        np.round(farm.get_rotor_diameters(algo=algo), 2)
-        if algo is not None
-        else [turbine.D for turbine in farm.turbines]
-    )
+    if output.from_results and fres is not None and FV.D in fres:
+        layout["D"] = np.round(_get_turbine_diameters(farm, fres, algo, output), 2)
+    elif algo is not None:
+        layout["D"] = np.round(farm.get_rotor_diameters(algo=algo), 2)
+    else:
+        layout["D"] = [turbine.D for turbine in farm.turbines]
 
 
 def _write_csv(
@@ -588,5 +639,5 @@ def _write_json(
     """
     data = _get_layout_dict(farm, fres, algo, output)
     name = file_name if file_name is not None else farm.name + ".json"
-    with open(output.get_fpath(name), "w") as stream:
+    with open(output.get_fpath(name), "w", encoding="utf-8") as stream:
         json.dump(data, stream, indent=4)

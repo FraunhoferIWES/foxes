@@ -1,6 +1,9 @@
 import numpy as np
+import pytest
+import xarray as xr
 
 from foxes.input.states import dataset_states as dsmod
+from foxes.utils import xarray_utils
 
 
 class _DummyLock:
@@ -50,7 +53,7 @@ class _DummyOpenContext:
 
 def test_read_nc_file_uses_lock_for_netcdf4(monkeypatch):
     lock = _DummyLock()
-    monkeypatch.setattr(dsmod, "_NETCDF4_OPEN_LOCK", lock)
+    monkeypatch.setattr(xarray_utils, "_NETCDF4_LOCK", lock)
 
     def _fake_open_dataset(*args, **kwargs):
         assert kwargs["engine"] == "netcdf4"
@@ -79,7 +82,7 @@ def test_read_nc_file_uses_lock_for_netcdf4(monkeypatch):
 
 def test_read_nc_file_skips_lock_for_non_netcdf4(monkeypatch):
     lock = _DummyLock()
-    monkeypatch.setattr(dsmod, "_NETCDF4_OPEN_LOCK", lock)
+    monkeypatch.setattr(xarray_utils, "_NETCDF4_LOCK", lock)
 
     def _fake_open_dataset(*args, **kwargs):
         assert kwargs["engine"] == "h5netcdf"
@@ -104,3 +107,17 @@ def test_read_nc_file_skips_lock_for_non_netcdf4(monkeypatch):
 
     assert lock.enter_count == 0
     assert np.array_equal(out, np.array([0, 1, 2]))
+
+
+@pytest.mark.parametrize("backend", ["netcdf4", "h5netcdf"])
+def test_write_nc_serializes_only_netcdf4_access(backend, monkeypatch):
+    lock = _DummyLock()
+    monkeypatch.setattr(xarray_utils, "_NETCDF4_LOCK", lock)
+
+    def fake_write(self, path, *, engine, **kwargs):
+        assert engine == backend
+        assert lock.active == (backend == "netcdf4")
+
+    monkeypatch.setattr(xr.Dataset, "to_netcdf", fake_write)
+    xarray_utils.write_nc(xr.Dataset(), "test.nc", nc_engine=backend, verbosity=0)
+    assert lock.enter_count == (1 if backend == "netcdf4" else 0)

@@ -10,6 +10,8 @@ import foxes.variables as FV
 from foxes.core import Output
 from foxes.utils import Dict, plot_wind_rose_bars
 
+from ._get_fig import _close_new_figures_on_error
+
 if TYPE_CHECKING:
     from xarray import Dataset
 
@@ -68,7 +70,11 @@ class SupportWindRosePlotOutput(Output):
         """
         return ()
 
-    def get_initial_output_results(
+    def get_result_key(self, result_name: str) -> str:
+        default = self.result_name if result_name == "result" else self.var(result_name)
+        return self._result_name_map.get(result_name, default)
+
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -122,7 +128,7 @@ class SupportWindRosePlotOutput(Output):
             },
             "extra_data": {} if extra_data is None else extra_data,
         }
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(
@@ -188,8 +194,8 @@ class SupportWindRosePlotOutput(Output):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Return native frequencies and optionally render their support roses.
 
         Parameters
@@ -200,8 +206,12 @@ class SupportWindRosePlotOutput(Output):
             Scientific state-chunk count, unused for the native histogram.
         n_chunks_targets
             Scientific target-chunk count, unused for the native histogram.
+        collected_results
+            Native frequencies and plotting options, consumed by this output.
+
+        Returns
+        -------
         output_results
-            Native frequencies and plotting options, consumed and replaced with the result.
             Frequency dimensions are ``(point, WD, WS)`` in percent; ``support``
             contains metre coordinates ``(point, xyh)``.
 
@@ -209,17 +219,22 @@ class SupportWindRosePlotOutput(Output):
         ------
         ValueError
             If supplied axes are insufficient, non-polar or on different figures.
+
+        Notes
+        -----
+        Failed rendering, saving or display closes newly opened figures only.
         """
-        data = output_results.pop(self.var("data"))
-        plot_pars = output_results.pop(self.var("plot_pars"))
+        data = collected_results.pop(self.var("data"))
+        plot_pars = collected_results.pop(self.var("plot_pars"))
+        key = self.get_result_key("result")
         if not self.plot or self.nofig:
-            output_results[self.result_name] = data
-            return
-        figure = _get_figure(data, **plot_pars)
-        if self.to_file is not None:
-            figure.savefig(self.get_fpath(self.to_file), bbox_inches="tight")
-        output_results[self.result_name] = (figure, data)
-        self._show_figures()
+            return Dict({key: data}, _name="output_results")
+        with _close_new_figures_on_error():
+            figure = _get_figure(data, **plot_pars)
+            if self.to_file is not None:
+                figure.savefig(self.get_fpath(self.to_file), bbox_inches="tight")
+            self._show_figures()
+        return Dict({key: (figure, data)}, _name="output_results")
 
 
 def _get_figure(

@@ -1,5 +1,6 @@
 """Noninteractive plotting, encoding and figure cleanup for output models."""
 
+from concurrent.futures import ThreadPoolExecutor
 from threading import get_ident
 
 import matplotlib.pyplot as plt
@@ -121,13 +122,129 @@ def test_direct_plot_constructors_do_not_show_by_default(
     assert not display
 
 
+@pytest.mark.parametrize("provided", [False, True])
+@pytest.mark.parametrize("add_bar", [False, True])
+def test_flow_returns_the_figure_that_owns_its_axes(algorithm, provided, add_bar):
+    options = {"add_bar": add_bar, "ret_im": True}
+    if provided:
+        figure, ax = plt.subplots()
+        options["ax"] = ax
+    before = set(plt.get_fignums())
+    with foxes.Engine.new("numpy", verbosity=0):
+        result, artists = algorithm.calc_farm(
+            outputs=_output("flow", plot_pars=options)
+        )
+    assert result is artists[0].axes.figure
+    assert len(result.axes) == (2 if add_bar else 1)
+    assert len(set(plt.get_fignums()) - before) == (0 if provided else 1)
+    if provided:
+        assert result is figure
+
+
+def test_flow_rejects_axes_on_a_different_figure(algorithm):
+    figure = plt.figure()
+    _, ax = plt.subplots()
+    output = _output("flow", plot_pars={"fig": figure, "ax": ax})
+    before = set(plt.get_fignums())
+    with foxes.Engine.new("numpy", verbosity=0):
+        with pytest.raises(
+            ValueError, match="axes must belong to the requested figure"
+        ):
+            algorithm.calc_farm(outputs=output)
+    assert set(plt.get_fignums()) == before
+
+
+@pytest.mark.parametrize("provided", [False, True])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "flow",
+        "layout",
+        "layout_writer",
+        "map",
+        "rotor",
+        "curves",
+        "rose",
+        "state_rose",
+        "binned_rose",
+    ],
+)
+def test_failing_plot_preserves_existing_figures(
+    algorithm, monkeypatch, tmp_path, provided, kind
+):
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic plot failure")
+
+    polar = kind in ("rose", "state_rose", "binned_rose")
+    figure, ax = plt.subplots(subplot_kw={"projection": "polar"} if polar else {})
+    axes_options = {"ax": ax} if provided else {}
+    if kind in ("layout", "layout_writer"):
+        parameters = {**axes_options, "fig": figure} if provided else {}
+        output = FarmLayoutOutput(
+            operation="get_figure" if kind == "layout" else "write_plot",
+            parameters=parameters,
+            out_dir=tmp_path,
+        )
+    elif kind == "curves":
+        output = _output(
+            kind,
+            variables=[FV.P],
+            out_dir=tmp_path,
+            to_file="plot.png",
+            plot_pars={"axs": [ax]} if provided else {},
+        )
+    else:
+        output = _output(
+            kind, out_dir=tmp_path, plot_pars=axes_options, to_file="plot.png"
+        )
+    if kind == "layout":
+        monkeypatch.setattr(Axes, "scatter", fail)
+    else:
+        monkeypatch.setattr(Figure, "savefig", fail)
+    before = set(plt.get_fignums())
+    with foxes.Engine.new("numpy", verbosity=0):
+        with pytest.raises(OSError, match="synthetic plot failure"):
+            algorithm.calc_farm(outputs=output)
+    assert set(plt.get_fignums()) == before
+
+
+def test_flow_closes_earlier_figures_if_a_later_frame_fails(algorithm):
+    def title(index, state):
+        if index == 1:
+            raise RuntimeError("second frame failed")
+        return "First frame"
+
+    output = _output("flow", reduction="states", plot_pars={"title": title})
+    before = set(plt.get_fignums())
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        with pytest.raises(RuntimeError, match="second frame failed"):
+            algorithm.calc_farm(outputs=output)
+    assert set(plt.get_fignums()) == before
+
+
 @pytest.mark.parametrize("kind", PLOTS)
-def test_threaded_plotting_never_displays(algorithm, tmp_path, display, kind):
+def test_threaded_plotting_stays_on_main_thread(
+    algorithm, tmp_path, display, monkeypatch, kind
+):
+    owner = get_ident()
+    figure = plt.figure
+    created = []
+
+    def checked_figure(*args, **kwargs):
+        assert get_ident() == owner
+        created.append(True)
+        return figure(*args, **kwargs)
+
+    monkeypatch.setattr(plt, "figure", checked_figure)
     output = _output(kind, show=False, out_dir=tmp_path)
     with foxes.Engine.new(
         "threads", n_procs=2, chunk_size_states=2, chunk_size_points=2, verbosity=0
     ):
         result = algorithm.calc_farm(outputs=output)
+    assert created
     assert not display
     if kind in ("animation", "turbine_animation"):
         with Image.open(tmp_path / "flow_WS.gif") as image:
@@ -138,6 +255,21 @@ def test_threaded_plotting_never_displays(algorithm, tmp_path, display, kind):
         axes, data = result
         assert axes.figure is not None
         assert data.data_vars
+
+
+def test_background_calculation_requires_numerical_outputs(algorithm, tmp_path):
+    output = FarmLayoutOutput(out_dir=tmp_path)
+    farm_results = FarmResultsOutput(variables=[FV.P])
+
+    def calculate():
+        with foxes.Engine.new("numpy", verbosity=0):
+            return algorithm.calc_farm(outputs=[output, farm_results], ret_dict=True)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(RuntimeError, match="Figure output.*main thread"):
+            pool.submit(calculate).result()
+        output.nofig = True
+        assert FV.P in pool.submit(calculate).result()["farm_results"]
 
 
 @pytest.mark.parametrize("kind", [*PLOTS, "probe"])

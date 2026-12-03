@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-import warnings
 from abc import abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -127,20 +126,6 @@ class PoolEngine(Engine):
         finally:
             super().__exit__(*exit_args)
 
-    def _drain_failed_tasks(self, futures: dict[Any, Any]) -> None:
-        """Finish outstanding workers before releasing their shared input storage."""
-        # Report secondary failures without replacing the original calculation error.
-        for key, future in futures.items():
-            try:
-                self.await_result(future)
-            except Exception as error:
-                warnings.warn(
-                    f"{self.name}: Pending chunk {key} also failed during cleanup: "
-                    f"{type(error).__name__}: {error}",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-
     def map(
         self,
         func: Any,
@@ -212,7 +197,7 @@ class PoolEngine(Engine):
         calculation: _Calculation,
         algo: Algorithm,
         model: DataCalcModel | None,
-        results: Dict[str, Any],
+        collected_results: Dict[str, Any],
         model_data: Dataset | None = None,
         farm_data: Dataset | None = None,
         point_data: Dataset | None = None,
@@ -224,10 +209,46 @@ class PoolEngine(Engine):
         progress_label: str | None = None,
         **calc_pars: Any,
     ) -> Dict[str, Any]:
-        """Prepare pool chunks and collect worker payloads for base finalization."""
+        """Prepare and execute chunks without finalizing the output lifecycle.
+
+        Parameters
+        ----------
+        calculation
+            Per-call state. Record resources as they are acquired, chunk counts
+            and collected cache updates here for finalization and cleanup.
+        algo
+            Running calculation algorithm.
+        model
+            Initialized scientific model, or ``None`` for output-only chunks.
+        collected_results
+            Initial collected results mapping, updated in place and returned.
+        model_data
+            Initial model dataset.
+        farm_data
+            Initial farm dataset or previous farm results.
+        point_data
+            Initial target dataset.
+        extra_data
+            Non-array model inputs.
+        output
+            Running output model, or ``None`` to omit output collection.
+        sel
+            Coordinate subsets.
+        iterative
+            Whether this is an iterative pass.
+        progress_label
+            Operation label for progress displays.
+        calc_pars
+            Scientific calculation parameters.
+
+        Returns
+        -------
+        collected_results
+            Collected result-name mapping awaiting parent-side finalization.
+        """
         # prepare data:
         assert isinstance(calculation, _PoolCalculation)
-        calculation.output_results = results
+        calculation.collected_results = collected_results
         chunk_store = calculation.chunk_store
         extra_data = {} if extra_data is None else extra_data
         if self.share_cstore:
@@ -332,7 +353,7 @@ class PoolEngine(Engine):
         if futures:
             self._collect_results(calculation, algo, output, futures, progress.update)
         progress.finalizing()
-        return calculation.output_results
+        return calculation.collected_results
 
     def init_shared_memory(
         self,

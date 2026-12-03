@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import PatchCollection
+from matplotlib.legend_handler import HandlerPolyCollection
 from matplotlib.patches import Circle
 from xarray import Dataset
 
@@ -19,6 +21,7 @@ if TYPE_CHECKING:
     from foxes.core import Algorithm, WindFarm
 
 _MIN_ROTOR_DIAMETER_PIXELS = 4.0
+_MAX_AUTO_FIGURE_PIXELS = 16_000_000
 
 
 def _get_auto_figsize(
@@ -29,7 +32,7 @@ def _get_auto_figsize(
     data: np.ndarray,
     lonlat: bool,
     min_rotor_diameter: float | None = None,
-) -> tuple[float, float] | None:
+) -> tuple[float, float]:
     """Derive a bounded figure aspect ratio from finite layout extents.
 
     Parameters
@@ -53,8 +56,14 @@ def _get_auto_figsize(
     Returns
     -------
     figsize
-        Width and height in inches, or ``None`` if no finite bounds exist.
-        The base area follows Matplotlib defaults and aspect is bounded by two.
+        Width and height in inches. The base area follows Matplotlib defaults
+        and aspect is bounded by two when finite bounds exist.
+        The automatic canvas is limited to 16 million pixels.
+
+    Warns
+    -----
+    UserWarning
+        If the automatic limit prevents a four-pixel rotor diameter.
     """
     points = data[:, :2]
     points = points[np.all(np.isfinite(points), axis=1)]
@@ -63,17 +72,33 @@ def _get_auto_figsize(
         boundary = np.stack([farm.boundary.p_min(), farm.boundary.p_max()])
         if np.all(np.isfinite(boundary)):
             bounds.append(boundary)
-    if not bounds:
-        return None
-    extent = np.ptp(np.concatenate(bounds), axis=0)
-    max_extent = np.max(extent)
-    aspect_extent = np.maximum(extent, max_extent / 2.0)
-    aspect = 1.0 if max_extent <= 0.0 else aspect_extent[0] / aspect_extent[1]
     default = np.asarray(plt.rcParams["figure.figsize"], dtype=float)
     base_size = np.sqrt(np.prod(default))
-    figsize = base_size * np.array([np.sqrt(aspect), 1.0 / np.sqrt(aspect)])
-    if min_rotor_diameter is not None:
-        figsize *= _rotor_size_scale(extent, min_rotor_diameter, figsize)
+    figsize = default.copy()
+    extent = None
+    if bounds:
+        extent = np.ptp(np.concatenate(bounds), axis=0)
+        max_extent = np.max(extent)
+        aspect_extent = np.maximum(extent, max_extent / 2.0)
+        aspect = 1.0 if max_extent <= 0.0 else aspect_extent[0] / aspect_extent[1]
+        figsize = base_size * np.array([np.sqrt(aspect), 1.0 / np.sqrt(aspect)])
+    dpi = float(plt.rcParams["figure.dpi"])
+    save_dpi = plt.rcParams["savefig.dpi"]
+    if save_dpi != "figure":
+        dpi = max(dpi, float(save_dpi))
+    max_scale = np.sqrt(_MAX_AUTO_FIGURE_PIXELS) / (dpi * base_size)
+    rotor_scale = (
+        0.0
+        if min_rotor_diameter is None or extent is None
+        else _rotor_size_scale(extent, min_rotor_diameter, figsize)
+    )
+    if rotor_scale > max_scale:
+        warnings.warn(
+            "Automatic layout size is capped at 16 million pixels; the smallest "
+            "rotor will be less than four pixels wide. Zoom in or set figsize explicitly.",
+            stacklevel=2,
+        )
+    figsize *= min(max(1.0, rotor_scale), max_scale)
     return float(figsize[0]), float(figsize[1])
 
 
@@ -94,7 +119,7 @@ def _rotor_size_scale(
     Returns
     -------
     scale
-        Uniform enlargement, at least one, targeting four pixels per rotor.
+        Uniform scale targeting four pixels per rotor.
     """
     subplot_fraction = np.array(
         [
@@ -110,7 +135,7 @@ def _rotor_size_scale(
         * _MIN_ROTOR_DIAMETER_PIXELS
         / (float(plt.rcParams["figure.dpi"]) * subplot_fraction)
     )
-    return max(1.0, np.max(required / figsize))
+    return float(np.max(required / figsize))
 
 
 def _get_turbine_diameters(
@@ -237,7 +262,7 @@ def _color_values(farm: WindFarm, fres: Dataset | None, color_by: str) -> Any:
     farm
         Farm supplying wind-farm and cluster labels.
     fres
-        Read-only farm dataset required for every ``color_by`` mode.
+        Read-only farm dataset required for nonmembership fields.
     color_by
         Turbine-only field, ``FC.FARM``, ``FC.CLUSTER``, or a field prefixed
         with ``mean_``, ``sum_``, ``min_`` or ``max_``.
@@ -245,8 +270,9 @@ def _color_values(farm: WindFarm, fres: Dataset | None, color_by: str) -> Any:
     Returns
     -------
     colors
-        One value per turbine. Means use literal state weights; the other
-        reductions use ordinary NumPy NaN propagation.
+        One value per turbine. Means use literal state weights and ignore
+        zero-weight samples; the other reductions use ordinary NumPy NaN
+        propagation.
 
     Raises
     ------
@@ -255,25 +281,27 @@ def _color_values(farm: WindFarm, fres: Dataset | None, color_by: str) -> Any:
     KeyError
         If the color selection is unknown.
     """
-    if fres is None:
-        raise ValueError(f"Missing farm_results for color_by '{color_by}'")
-    if color_by in fres and fres[color_by].dims == (FC.TURBINE,):
+    if fres is not None and color_by in fres and fres[color_by].dims == (FC.TURBINE,):
         return fres[color_by]
     if color_by == FC.FARM:
         return farm.wind_farm_list
     if color_by == FC.CLUSTER:
         return farm.cluster_list
+    if fres is None:
+        raise ValueError(f"Missing farm_results for color_by '{color_by}'")
     if color_by.startswith("mean_"):
-        weights = fres[FV.WEIGHT]
-        if weights.dims == (FC.STATE,):
-            indices = "s"
-        elif weights.dims == (FC.STATE, FC.TURBINE):
-            indices = "st"
-        else:
+        dims = fres[FV.WEIGHT].dims
+        weights = fres[FV.WEIGHT].to_numpy()
+        if dims == (FC.STATE,):
+            weights = weights[:, None]
+        elif dims != (FC.STATE, FC.TURBINE):
             raise ValueError(
-                f"Unsupported dimensions for '{FV.WEIGHT}': Expecting '{(FC.STATE,)}' or '{(FC.STATE, FC.TURBINE)}', got '{weights.dims}'"
+                f"Unsupported dimensions for '{FV.WEIGHT}': Expecting '{(FC.STATE,)}' or '{(FC.STATE, FC.TURBINE)}', got '{dims}'"
             )
-        return np.einsum(f"st,{indices}->t", fres[color_by[5:]], weights)
+        values = fres[color_by[5:]].transpose(FC.STATE, FC.TURBINE).to_numpy()
+        weighted = np.zeros_like(values, dtype=float)
+        np.multiply(values, weights, out=weighted, where=weights != 0)
+        return np.sum(weighted, axis=0)
     for prefix, reduce in (("sum_", np.sum), ("min_", np.min), ("max_", np.max)):
         if color_by.startswith(prefix):
             return reduce(fres[color_by[len(prefix) :]], axis=0)
@@ -411,11 +439,19 @@ def _plot_markers(
     assert labels.shape == (len(x),), (
         f"Expecting color_by variable with shape {(len(x),)}, got {labels.shape}"
     )
-    for label in np.unique(labels):
+    # Category names belong in the legend, not in Matplotlib's color argument.
+    groups = list(dict.fromkeys(labels))
+    handles = []
+    for index, label in enumerate(groups):
         selected = labels == label
+        color = f"C{index}"
+        category_options = dict(options)
+        if not {"color", "facecolor", "facecolors", "fc"} & category_options.keys():
+            category_options["color"] = color
+        name = "<unassigned>" if label is None else str(label)
         if radii is None:
             markers = ax.scatter(
-                x[selected], y[selected], c=colors[selected], label=label, **options
+                x[selected], y[selected], label=name, **category_options
             )
         else:
             markers = _add_turbine_circles(
@@ -427,12 +463,19 @@ def _plot_markers(
                 x[selected],
                 y[selected],
                 radii[selected],
-                colors[selected],
-                label=label,
-                **options,
+                None,
+                label=name,
+                **category_options,
             )
-        ax.legend(title=color_by, loc="center left", bbox_to_anchor=(1, 0.5))
-    return markers, True
+        handles.append(markers)
+    ax.legend(
+        handles=handles,
+        title=color_by,
+        loc="center left",
+        bbox_to_anchor=(1, 0.5),
+        handler_map={PatchCollection: HandlerPolyCollection()},
+    )
+    return handles[-1], True
 
 
 def _annotate_turbines(
@@ -562,10 +605,10 @@ def _layout_axes(
     figsize
         New figure dimensions in inches; ``None`` derives them from extents.
     fig
-        Figure to reuse; ``None`` creates a new figure and subplot.
+        Figure to reuse when no axes are supplied.
     ax
-        Caller-owned axes used only when ``fig`` is supplied; ``None`` then
-        selects that figure's first axes.
+        Caller-owned axes. If both ``ax`` and ``fig`` are supplied, they
+        must belong together.
 
     Returns
     -------
@@ -574,6 +617,10 @@ def _layout_axes(
     axes
         Supplied, first existing, or newly created axes.
     """
+    if ax is not None:
+        if fig is not None and ax.figure is not fig:
+            raise ValueError(f"{output.name}: Layout axes do not belong to figure")
+        return ax.figure, ax
     if fig is None:
         if figsize is None:
             figsize = _get_auto_figsize(
@@ -586,7 +633,5 @@ def _layout_axes(
                 min_rotor_diameter=min_diameter,
             )
         fig = plt.figure(figsize=figsize)
-        ax = fig.add_subplot(111)
-    else:
-        ax = fig.axes[0] if ax is None else ax
+    ax = fig.axes[0] if fig.axes else fig.add_subplot(111)
     return fig, ax

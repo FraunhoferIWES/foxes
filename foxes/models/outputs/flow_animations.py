@@ -89,7 +89,8 @@ class FlowAnimation(SliceData):
             and normal-axis position.
         plot_pars
             Flow-figure options, including ``vmin``, ``vmax``, ``cmap``,
-            ``levels`` and ``quiver_n`` for rectangular grids. Other targets
+            ``levels`` and ``quiver_n`` for rectangular grids. Only configured
+            wind arrows request extra wind speed and direction fields. Other targets
             use Matplotlib ``scatter`` options, with
             ``vmin`` and ``vmax`` selecting the shared colour scale.
         ambient
@@ -131,7 +132,7 @@ class FlowAnimation(SliceData):
         self.layout_pars = layout_pars
         self.verbosity = verbosity
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -159,7 +160,7 @@ class FlowAnimation(SliceData):
         output_results
             Slice inputs extended with private plot and layout options.
         """
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(
@@ -192,6 +193,7 @@ class FlowAnimation(SliceData):
             Lifecycle verbosity.
         """
         super().set_running(algo, data_stash, sel, verbosity)
+        self._plot_quiver = (self.plot_pars or {}).get("quiver_n") is not None
         if data_stash is not None:
             data_stash[self.name]["plot_pars"] = self.plot_pars
             data_stash[self.name]["layout_pars"] = self.layout_pars
@@ -274,8 +276,14 @@ class FlowAnimation(SliceData):
         return super().initialize(algo, loaded_data, force, verbosity)
 
     def _required_variables(self) -> tuple[str, ...]:
-        """Include vector fields required by frame rendering."""
-        return tuple(dict.fromkeys([*super()._required_variables(), FV.WD, FV.WS]))
+        """Include vector fields only when configured to render wind arrows."""
+        variables = super()._required_variables()
+        quiver = (
+            self._plot_quiver
+            if self.running
+            else (self.plot_pars or {}).get("quiver_n") is not None
+        )
+        return tuple(dict.fromkeys([*variables, FV.WD, FV.WS])) if quiver else variables
 
     def _farm_variables(self) -> tuple[str, ...]:
         """Retain farm geometry needed by state-resolved frame overlays."""
@@ -286,8 +294,8 @@ class FlowAnimation(SliceData):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Combine target tiles and state chunks, then save one file per variable.
 
         Parameters
@@ -298,7 +306,7 @@ class FlowAnimation(SliceData):
             Total state chunks.
         n_chunks_targets
             Total target chunks.
-        output_results
+        collected_results
             Run-local buffers; the private buffer is removed after successful
             writing. Other outputs' results remain untouched.
 
@@ -307,8 +315,12 @@ class FlowAnimation(SliceData):
         ValueError
             If selected chunks are absent or target-tile states disagree.
         """
-        chunks = output_results.get(self._result_key, {})
-        chunks = self._selected_chunks(chunks, n_chunks_states, n_chunks_targets)
+        pending = {
+            key: None if chunk is None else self._slice_chunk(chunk)
+            for key, chunk in collected_results.get(self._results_key, {}).items()
+            if chunk is None or self.var("slice_metadata") in chunk
+        }
+        chunks = self._selected_chunks(pending, n_chunks_states, n_chunks_targets)
 
         # Assemble already selected numerical frames before rendering once.
         if chunks:
@@ -316,21 +328,21 @@ class FlowAnimation(SliceData):
             self._render(
                 algo,
                 payload,
-                output_results,
-                output_results.get(self.var("extra_generators"), ()),
+                collected_results,
+                collected_results.get(self.var("extra_generators"), ()),
             )
-        output_results.pop(self._result_key, None)
 
         # Consume inherited slice inputs and animation-specific render inputs.
-        output_results.pop(self.var("write_pars"))
-        output_results.pop(self.var("normalize"))
-        output_results.pop(self.var("normalize_v"))
-        output_results.pop(self.var("label_map"))
-        output_results.pop(self.var("vmin"))
-        output_results.pop(self.var("vmax"))
-        output_results.pop(self.var("plot_pars"))
-        output_results.pop(self.var("layout_pars"))
-        output_results.pop(self.var("extra_generators"), None)
+        collected_results.pop(self.var("write_pars"))
+        collected_results.pop(self.var("normalize"))
+        collected_results.pop(self.var("normalize_v"))
+        collected_results.pop(self.var("label_map"))
+        collected_results.pop(self.var("vmin"))
+        collected_results.pop(self.var("vmax"))
+        collected_results.pop(self.var("plot_pars"))
+        collected_results.pop(self.var("layout_pars"))
+        collected_results.pop(self.var("extra_generators"), None)
+        return Dict(_name="output_results")
 
     def _render(
         self,
@@ -456,6 +468,7 @@ class FlowAnimation(SliceData):
         # Use fixed axes and a shared color scale so frames remain comparable.
         from matplotlib.colors import Normalize
 
+        from ._flow_figures import _animation_limits
         from .grids import project_points
 
         projected = project_points(
@@ -466,10 +479,12 @@ class FlowAnimation(SliceData):
         indices = ["xyz".index(axis) for axis in self.plane]
         points, values = projected[..., indices], payload["values"][variable]
         norm = Normalize(
-            np.min(values) if parameters["vmin"] is None else parameters["vmin"],
-            np.max(values) if parameters["vmax"] is None else parameters["vmax"],
+            *_animation_limits(values, parameters["vmin"], parameters["vmax"])
         )
         label = options.pop("vlabel")
+        add_bar = options.pop("add_bar", True)
+        options.pop("quiver_n", None)
+        options.pop("quiver_pars", None)
         ax.set(xlabel=f"{self.plane[0]} [m]", ylabel=f"{self.plane[1]} [m]")
         ax.update_datalim(points[:, :, :2].reshape(-1, 2))
         ax.autoscale_view()
@@ -481,7 +496,7 @@ class FlowAnimation(SliceData):
                 norm=norm,
                 **options,
             )
-            if index == 0:
+            if index == 0 and add_bar:
                 fig.colorbar(artist, ax=ax, label=label)
             title = ax.text(
                 0.5,
@@ -537,7 +552,7 @@ class FlowTurbineAnimation(FlowAnimation):
         self.turbine_variable = turbine_variable
         self.ref_xy = ref_xy
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -565,7 +580,7 @@ class FlowTurbineAnimation(FlowAnimation):
         output_results
             Flow inputs extended with the private, immutable panel selections.
         """
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
         dict.update(
@@ -639,8 +654,8 @@ class FlowTurbineAnimation(FlowAnimation):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Render flow and turbine panels, then consume private panel inputs.
 
         Parameters
@@ -651,14 +666,15 @@ class FlowTurbineAnimation(FlowAnimation):
             Total state chunks.
         n_chunks_targets
             Total target chunks.
-        output_results
+        collected_results
             Run-local numerical buffers and private rendering inputs.
         """
-        super().finalize_results(
-            algo, n_chunks_states, n_chunks_targets, output_results
+        results = super().finalize_results(
+            algo, n_chunks_states, n_chunks_targets, collected_results
         )
-        output_results.pop(self.var("_turbines"))
-        output_results.pop(self.var("_ref_xy"))
+        collected_results.pop(self.var("_turbines"))
+        collected_results.pop(self.var("_ref_xy"))
+        return results
 
     def initialize(
         self,
@@ -683,7 +699,7 @@ class FlowTurbineAnimation(FlowAnimation):
         Returns
         -------
         loaded_data
-            Combined loaded model data, including inherited flow-grid data.
+            Combined loaded model data, including inherited state selections.
 
         Raises
         ------
@@ -761,7 +777,8 @@ class FlowTurbineAnimation(FlowAnimation):
         results = super().calculate(
             algo, mdata, fdata, tdata, model_results, chunk_results
         )
-        payload = results.get(self._result_key)
+        chunk = results.get(self._results_key)
+        payload = None if chunk is None else chunk.get(self.var("slice_metadata"))
         if payload is not None:
             variable = self._turbine_variable
             if variable not in fdata:
@@ -770,12 +787,9 @@ class FlowTurbineAnimation(FlowAnimation):
                 raise ValueError(
                     f"{self.name}: '{variable}' must have state-turbine dimensions"
                 )
-            selection = (
-                slice(None) if self._selection is None else mdata[self._selection]
-            )
             payload["farm"][variable] = np.broadcast_to(
                 fdata[variable], (fdata.n_states, fdata.n_turbines)
-            )[selection].copy()
+            ).copy()
         return results
 
     def _create_figure(self) -> tuple[Figure, Axes]:
@@ -822,21 +836,17 @@ class FlowTurbineAnimation(FlowAnimation):
         Returns
         -------
         animator
-            Figure-local compositor with the lower turbine-trace generator
-            registered before the flow-field generator.
+            Figure-local compositor with reusable lower turbine-trace lines.
         """
-        from ._flow_animation_render import turbine_frames
+        from ._flow_animation_render import turbine_frame_update
 
         # Attach traces to the figure, never to the running output instance.
         animator = super()._create_animator(algo, farm, fig, ax, output_results)
-        animator.add_generator(
-            turbine_frames(
-                farm,
-                turbines=output_results[self.var("_turbines")],
-                variable=self._turbine_variable,
-                fig=fig,
-                ax=fig.axes[1],
-            )
+        animator._update_frame = turbine_frame_update(
+            farm,
+            turbines=output_results[self.var("_turbines")],
+            variable=self._turbine_variable,
+            ax=fig.axes[1],
         )
 
         # Annotate only the flow axes, leaving inherited scales and grids intact.

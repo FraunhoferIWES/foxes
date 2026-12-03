@@ -15,7 +15,12 @@ import foxes
 import foxes.constants as FC
 import foxes.variables as FV
 from foxes.core import FData, MData, TData
-from foxes.models.outputs import FlowAnimation, FlowTurbineAnimation, FarmResultsOutput
+from foxes.models.outputs import (
+    Animator,
+    FlowAnimation,
+    FlowTurbineAnimation,
+    FarmResultsOutput,
+)
 from foxes.utils import Dict
 
 
@@ -30,6 +35,39 @@ def _headless_rendering():
         yield
     finally:
         plt.switch_backend(backend)
+
+
+def test_animator_preserves_empty_frames_and_longer_generators():
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    (first,) = ax.plot([0, 1])
+    (last,) = ax.plot([1, 0])
+    animator = Animator()
+    animator.add_generator(iter([(fig, [first])]))
+    animator.add_generator(iter([(fig, []), (fig, []), (fig, [last])]))
+    try:
+        animation = animator.animate(verbosity=0)
+        assert list(animation.new_frame_seq()) == [[first], [], [last]]
+        assert animator.fig is fig
+    finally:
+        plt.close(fig)
+
+
+def test_animator_distinguishes_no_frames_from_one_empty_frame():
+    import matplotlib.pyplot as plt
+
+    animator = Animator()
+    animator.add_generator(iter(()))
+    assert animator.animate(verbosity=0) is None
+
+    fig = plt.figure()
+    try:
+        animator.add_generator(iter([(fig, [])]))
+        animation = animator.animate(verbosity=0)
+        assert list(animation.new_frame_seq()) == [[]]
+    finally:
+        plt.close(fig)
 
 
 def _algorithm(algorithm="Downwind", **kwargs):
@@ -80,11 +118,11 @@ class _StoreCheckingAnimation(FlowAnimation):
         assert pickle.dumps(self) == snapshot
         return results
 
-    def _calculate_grid(self, algo, mdata, fdata):
+    def _get_point_data(self, algo, mdata, fdata, tdata):
         # Wake-frame caches must survive until scientific output evaluation ends.
-        if not algo.chunk_store:
+        if tdata is None and not algo.chunk_store:
             raise RuntimeError("Chunk store was cleared before output calculation")
-        return super()._calculate_grid(algo, mdata, fdata)
+        return super()._get_point_data(algo, mdata, fdata, tdata)
 
 
 class _FinalIterationAnimation(FlowAnimation):
@@ -99,10 +137,10 @@ class _FinalIterationAnimation(FlowAnimation):
         assert algo.final_iteration and self.running
         return super().calculate(algo, *args, **kwargs)
 
-    def update_results(self, algo, *args, **kwargs):
+    def collect_results(self, algo, *args, **kwargs):
         # Intermediate convergence payloads must never reach requested outputs.
         assert algo.final_iteration and self.running
-        return super().update_results(algo, *args, **kwargs)
+        return super().collect_results(algo, *args, **kwargs)
 
     def finalize_results(self, algo, *args, **kwargs):
         # Render only the final, fully assembled result.
@@ -336,11 +374,45 @@ def _target_chunk(output, state_chunk, target_chunk):
     return mdata, FData(), tdata
 
 
+@pytest.mark.parametrize("quiver", [False, True])
+def test_precomputed_scalar_animation_collects_only_needed_fields(tmp_path, quiver):
+    algo = _algorithm()
+    options = dict(quiver_n=1 if quiver else None)
+    output = FlowAnimation(
+        variables=[FV.TI], plot_pars=options, figsize=(2, 2), out_dir=tmp_path
+    )
+    x, y = np.meshgrid([0.0, 100.0], [0.0, 100.0], indexing="ij")
+    values = np.broadcast_to(np.linspace(0.06, 0.1, 4)[:, None], (4, 4))
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=2, verbosity=0
+    ):
+        farm = algo.calc_farm()
+        points = xr.Dataset(
+            {FV.TI: ((FC.STATE, FC.POINT), values)},
+            coords={
+                FC.STATE: farm[FC.STATE],
+                FV.X: (FC.POINT, x.ravel()),
+                FV.Y: (FC.POINT, y.ravel()),
+                FV.H: (FC.POINT, np.full(4, 90.0)),
+            },
+        )
+        if quiver:
+            with pytest.raises(KeyError, match=FV.WD):
+                algo.calc_outputs(
+                    outputs=output, farm_results=farm, point_results=points
+                )
+            points[FV.WD] = ((FC.STATE, FC.POINT), np.full((4, 4), 270.0))
+            points[FV.WS] = ((FC.STATE, FC.POINT), np.full((4, 4), 8.0))
+        algo.calc_outputs(outputs=output, farm_results=farm, point_results=points)
+    with Image.open(tmp_path / "chunk_animation_TI.gif") as image:
+        assert image.n_frames == 4
+
+
 def test_target_tiles_are_copied_buffered_and_combined(tmp_path, monkeypatch):
     # Existing targets never trigger a second scientific calculation.
     output = _initialize_output(FlowAnimation(out_dir=tmp_path))
-    monkeypatch.setattr(FlowAnimation, "_calculate_grid", _unexpected_grid)
-    calls, results = [], output.get_initial_output_results(None)
+    monkeypatch.setattr(FlowAnimation, "get_calc_points", _unexpected_grid)
+    calls, results = [], output.get_initial_collected_results(None)
     monkeypatch.setattr(
         output,
         "_render",
@@ -354,16 +426,18 @@ def test_target_tiles_are_copied_buffered_and_combined(tmp_path, monkeypatch):
         chunk = output.calculate(None, md, fd, td, {})
         for variable in td:
             np.testing.assert_array_equal(td[variable], before[variable])
-        assert not np.shares_memory(chunk[output._result_key]["points"], td[FC.TARGETS])
-        pending = Dict(
-            {output._result_key: {key: chunk[output._result_key]}, "other": 1}
+        assert not np.shares_memory(
+            chunk[output._results_key]["points"], td[FC.TARGETS]
         )
-        output.update_results(None, 2, 2, pending, results)
+        pending = Dict(
+            {output._results_key: {key: chunk[output._results_key]}, "other": 1}
+        )
+        output.collect_results(None, 2, 2, pending, results)
         assert pending == {"other": 1}
         assert not calls
     results["collector"] = "untouched"
     output.finalize_results(None, 2, 2, results)
-    assert results == {"collector": "untouched"}
+    assert set(results) == {output._results_key, "collector"}
     assert len(calls) == 1
     payload = calls[0]
     assert payload["states"].tolist() == [0, 2, 4, 6]
@@ -372,7 +446,7 @@ def test_target_tiles_are_copied_buffered_and_combined(tmp_path, monkeypatch):
     np.testing.assert_array_equal(payload["values"][FV.WS][:, 0], [8, 8, 9, 9])
 
 
-def test_grid_is_loaded_once_and_point_blocks_are_bounded(tmp_path, monkeypatch):
+def test_run_grid_is_shared_and_point_blocks_are_bounded(tmp_path, monkeypatch):
     # Inspect the real scientific chain without storing runtime state on models.
     output = FlowAnimation(
         out_dir=tmp_path,
@@ -389,7 +463,7 @@ def test_grid_is_loaded_once_and_point_blocks_are_bounded(tmp_path, monkeypatch)
 
         def capture(self, algo, md, fd, td, *args, **kwargs):
             if self is chain:
-                calls.append((td.n_targets, md.extra_data[output._grid_key]))
+                calls.append((td.n_targets, md.extra_data[FC.POINTS]))
                 assert self.running and output.running
                 assert td[FC.TARGETS].strides[0] == 0
             return calculate(self, algo, md, fd, td, *args, **kwargs)
@@ -420,6 +494,7 @@ def test_generated_grid_matches_independent_point_calculation(
     output = FlowAnimation(
         out_dir=tmp_path,
         grid_pars={"n_img_points": (3, 3)},
+        plot_pars={"quiver_n": 1},
         ambient=ambient,
     )
     monkeypatch.setattr(
@@ -475,8 +550,8 @@ def test_calc_outputs_uses_output_calculation_points(tmp_path, monkeypatch):
     assert payloads[0]["states"].tolist() == [2, 4, 8, 16]
 
 
-def test_output_list_rejects_different_calculation_points(tmp_path):
-    # One calc_points run cannot satisfy outputs with different point grids.
+def test_output_list_uses_first_calculation_points(tmp_path):
+    # Later outputs reuse the earlier point source instead of requesting a grid.
     outputs = foxes.core.OutputList(
         outputs=[
             FlowAnimation(
@@ -491,8 +566,9 @@ def test_output_list_rejects_different_calculation_points(tmp_path):
     algo.initialize()
     algo.init_model(outputs)
 
-    with pytest.raises(ValueError, match="different calculation points"):
-        outputs.get_calc_points(algo)
+    points = outputs.get_calc_points(algo)
+    np.testing.assert_array_equal(points, outputs.outputs[0].get_calc_points(algo))
+    assert points.shape == (4, 3)
 
 
 @pytest.mark.parametrize("backend", ["numpy", "threads", "process"])
@@ -505,7 +581,7 @@ def test_calc_points_uses_existing_fields(tmp_path, monkeypatch, backend):
     with foxes.Engine.new("numpy", verbosity=0):
         expected = algo.calc_points(farm, points)
     output = _StoreCheckingAnimation(out_dir=tmp_path, figsize=(2.0, 2.0))
-    monkeypatch.setattr(FlowAnimation, "_calculate_grid", _unexpected_grid)
+    monkeypatch.setattr(FlowAnimation, "get_calc_points", _unexpected_grid)
     with foxes.Engine.new(
         backend,
         n_procs=2,
@@ -544,17 +620,19 @@ def test_unavailable_selections_fail(tmp_path, selection, match):
             )
 
 
-def test_multiple_outputs_have_private_buffers(tmp_path):
-    # Independently configured animations must not consume each other's buffers.
+def test_multiple_outputs_share_point_buffers(tmp_path):
     first, second = [
         _initialize_output(FlowAnimation(out_dir=tmp_path)) for _ in range(2)
     ]
-    assert first._result_key != second._result_key
-    pending = Dict({first._result_key: {(0, 0): {}}, second._result_key: {(0, 0): {}}})
+    assert first._results_key == second._results_key == FC.POINT_RESULTS
+    pending = Dict({FC.POINT_RESULTS: {(0, 0): {}}})
+    tile = pending[FC.POINT_RESULTS][(0, 0)]
     results = Dict()
-    first.update_results(None, 1, 1, pending, results)
-    assert set(pending) == {second._result_key}
-    assert set(results) == {first._result_key}
+    outputs = foxes.core.OutputList(outputs=[first, second])
+    outputs.collect_results(None, 1, 1, pending, results)
+    assert not pending
+    assert set(results) == {FC.POINT_RESULTS}
+    assert results[FC.POINT_RESULTS][(0, 0)] is tile
 
 
 @pytest.mark.parametrize("point_run", [False, True])
@@ -597,7 +675,7 @@ def test_missing_target_fields_are_contextual(tmp_path):
     # Missing external fields must identify the offending animation variable.
     output = _initialize_output(FlowAnimation(out_dir=tmp_path, variables=[FV.TI]))
     md, fd, td = _target_chunk(output, 0, 0)
-    with pytest.raises(KeyError, match="Missing target field 'TI'"):
+    with pytest.raises(KeyError, match="Missing point variable 'TI'"):
         output.calculate(None, md, fd, td, {})
 
 
@@ -684,9 +762,9 @@ def test_missing_tiles_are_rejected(tmp_path):
     # Finalization cannot silently create an incomplete animation.
     output = _initialize_output(FlowAnimation(out_dir=tmp_path))
     md, fd, td = _target_chunk(output, 0, 0)
-    chunk = output.calculate(None, md, fd, td, {})[output._result_key]
-    results = output.get_initial_output_results(None)
-    results[output._result_key] = {(0, 0): chunk}
+    chunk = output.calculate(None, md, fd, td, {})[output._results_key]
+    results = output.get_initial_collected_results(None)
+    results[output._results_key] = {(0, 0): chunk}
     with pytest.raises(ValueError, match="Missing slice chunks"):
         output.finalize_results(None, 1, 2, results)
 
@@ -723,6 +801,55 @@ def test_moving_target_artists_preserve_coordinates_and_units(tmp_path):
         assert ax.get_xlabel() == "x [m]"
         assert ax.get_ylabel() == "y [m]"
         assert fig.axes[1].get_ylabel() == "WS [m/s]"
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("plane", ["xy", "xz", "yz", "scatter"])
+def test_animation_limits_ignore_nonfinite_samples_and_share_one_bar(plane):
+    import matplotlib.pyplot as plt
+    from foxes.models.outputs._flow_figures import _gen_states_fig
+
+    fig, ax = plt.subplots()
+    data = np.array([[[np.nan, 3.0], [4.0, 5.0]], [[6.0, 10.0], [np.inf, 9.0]]])
+    states = np.arange(2)
+    options = dict(
+        var=FV.WS,
+        variables=[FV.WS],
+        data_format="numpy",
+        vmin=None,
+        vmax=None,
+        x_direction=230,
+    )
+    try:
+        if plane == "scatter":
+            payload = dict(
+                points=np.arange(24, dtype=float).reshape(2, 4, 3),
+                states=states,
+                values={FV.WS: data.reshape(2, 4)},
+            )
+            frames = FlowAnimation()._scatter_frames(
+                fig, ax, payload, FV.WS, options, {"vlabel": FV.WS}
+            )
+        else:
+            normal = next(i for i, axis in enumerate("xyz") if axis not in plane)
+            grid = [np.arange(2), np.arange(2), np.arange(2), None]
+            grid[normal] = 0.0
+            frames = _gen_states_fig(
+                None,
+                FlowAnimation(),
+                (options, data[..., None], states, grid),
+                plane,
+                "",
+                True,
+                None,
+                None,
+                True,
+                None,
+                {"fig": fig, "ax": ax, "ret_im": True},
+            )
+        assert [artists[0].get_clim() for _, artists in frames] == [(3.0, 10.0)] * 2
+        assert len(fig.axes) == 2
     finally:
         plt.close(fig)
 
@@ -833,12 +960,12 @@ def test_initialize_snapshots_mutable_configuration(tmp_path):
     variables.append(FV.TI)
     grid_pars["n_img_points"] = (8, 8)
     assert output._variables == (FV.WS,)
-    assert algo.loaded_data["extra_data"][output._grid_key].shape == (4, 3)
+    assert output.get_calc_points(algo).shape == (4, 3)
 
 
 @pytest.mark.parametrize("keep_stash", [False, True])
 def test_running_model_does_not_retain_grid_or_large_selection(tmp_path, keep_stash):
-    # State-sized selections and grids belong in loaded data, not worker models.
+    # State-sized selections load once; grids are built outside running models.
     count = 20000
     states = foxes.input.states.StatesTable(
         pd.DataFrame({FV.WS: np.full(count, 8.0), FV.WD: np.full(count, 270.0)}),
@@ -859,8 +986,8 @@ def test_running_model_does_not_retain_grid_or_large_selection(tmp_path, keep_st
     )
     algo.initialize()
     algo.init_model(output)
-    extra = algo.loaded_data["extra_data"]
-    assert extra[output._grid_key].nbytes == 960000
+    assert output.get_calc_points(algo).nbytes == 960000
+    assert FC.POINTS not in algo.loaded_data["extra_data"]
     dims, mask = algo.loaded_data["data_vars"][output._selection_key]
     assert dims == (FC.STATE,)
     assert mask.nbytes == count
@@ -922,7 +1049,8 @@ def test_animation_owns_flat_render_inputs(tmp_path, monkeypatch, output_type, f
                 _algorithm().calc_farm(outputs=output)
         else:
             assert _algorithm().calc_farm(outputs=output) == {}
-            assert results_seen == [{}]
+            assert len(results_seen) == 1
+            assert set(results_seen[0]) == {output._results_key}
     assert len(results_seen) == 1
     assert not output.running
     assert output.plot_pars is plot_pars

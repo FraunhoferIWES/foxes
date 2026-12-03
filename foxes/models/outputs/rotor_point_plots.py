@@ -11,6 +11,7 @@ from xarray import Dataset
 from foxes.utils import Dict
 
 from ._dataset_output import DatasetOutput
+from ._get_fig import _close_new_figures_on_error
 
 if TYPE_CHECKING:
     from foxes.core import Algorithm
@@ -54,7 +55,7 @@ class RotorPointPlot(DatasetOutput):
         self.to_file = to_file
         self.write_pars = {} if write_pars is None else dict(write_pars)
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -83,7 +84,7 @@ class RotorPointPlot(DatasetOutput):
             Run-local results containing this plot's private options, each
             referencing its original configuration object.
         """
-        output_results = super().get_initial_output_results(
+        output_results = super().get_initial_collected_results(
             algo, model_data, farm_data, point_data, extra_data
         )
 
@@ -199,26 +200,26 @@ class RotorPointPlot(DatasetOutput):
         figsize = options.pop("figsize", (5, 5))
         title = options.pop("title", str(rotor))
 
-        if ax is None:
-            if fig is None:
-                fig, ax = plt.subplots(figsize=figsize)
-            else:
-                ax = fig.add_subplot(111)
+        with _close_new_figures_on_error():
+            if ax is None:
+                if fig is None:
+                    fig, ax = plt.subplots(figsize=figsize)
+                else:
+                    ax = fig.add_subplot(111)
 
-        # Display dimensionless quadrature weights as percentages.
-        options.setdefault("cmap", "viridis_r")
-        image = ax.scatter(points[:, 1], points[:, 2], c=100 * weights, **options)
-        ax.add_patch(plt.Circle((0, 0), 1, color="black", fill=False, alpha=0.8))
-        ax.set(xlabel="y/R", ylabel="z/R", title=title, aspect="equal")
-        colorbar = ax.figure.colorbar(
-            image, ax=ax, label="Point weight [%]", shrink=0.8
-        )
-        ticks = np.unique(weights * 100)
-        if len(ticks) <= 10:
-            colorbar.set_ticks(ticks, labels=[f"{w:.2f}" for w in ticks])
+            # Display dimensionless quadrature weights as percentages.
+            options.setdefault("cmap", "viridis_r")
+            image = ax.scatter(points[:, 1], points[:, 2], c=100 * weights, **options)
+            ax.add_patch(plt.Circle((0, 0), 1, color="black", fill=False, alpha=0.8))
+            ax.set(xlabel="y/R", ylabel="z/R", title=title, aspect="equal")
+            colorbar = ax.figure.colorbar(
+                image, ax=ax, label="Point weight [%]", shrink=0.8
+            )
+            ticks = np.unique(weights * 100)
+            if len(ticks) <= 10:
+                colorbar.set_ticks(ticks, labels=[f"{w:.2f}" for w in ticks])
 
-        if self.to_file is not None:
-            ax.figure.savefig(self.get_fpath(self.to_file), **write_pars)
-        self._show_figures()
-
+            if self.to_file is not None:
+                ax.figure.savefig(self.get_fpath(self.to_file), **write_pars)
+            self._show_figures()
         return image

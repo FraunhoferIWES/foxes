@@ -93,14 +93,18 @@ Sequential retains its iterator and step-local animation plugin; a Downwind
 output-only processor collects its accumulated data and runs selected farm
 outputs without repeating farm physics.
 
-`examples/run_all.py` executes one explicitly marked README command per example
-through Python APIs, in an isolated temporary copy. Its independent `--quick`
-and `--nofig` choices bound local inputs and suppress images, respectively.
+`examples/run_all.py` executes the selected README command for each example
+through Python APIs, in an isolated temporary copy. Normal runs report explicit
+skips, such as Slurm jobs, and skip examples with missing declared local inputs.
+The independent `--quick` and `--nofig` choices bound local inputs and suppress
+images, respectively.
 Python examples skip image-only output grids before calculation, not just
 rendering. Explicit numerical point outputs, NetCDF writers and scientific
 input reductions still run.
 Configuration/UTM state, working directory and plotting state are restored;
 temporary files and example-owned figures are removed on success and failure.
+Plotting runs reclaim closed figure cycles on the main thread before the next
+example starts.
 Quick ICON/EWW data is synthetic, Slurm runs locally, and public WindIO includes
 are inlined before translation, without requiring the optional WindIO loader.
 Every example accepts `-v`/`--verbosity`, with `-v` reserved for verbosity and
@@ -212,9 +216,10 @@ shape validation.
 	variable sets.
 - Concrete output models consume NumPy data in workers and construct xarray
 	only when collecting a full dataset or writing an individual file.
-- Point calculations use target dimensions internally. `calc_points()` selects
-	the single target-point axis and renames `FC.TARGET` to the public `FC.POINT`
-	dimension before returning its dataset.
+- Point calculations use target dimensions internally. Public point collectors
+	retain the first position on the target-point axis and rename `FC.TARGET`
+	to `FC.POINT`. Static public coordinates preserve `(state, point)` as
+	read-only broadcast views. See [ADR-0048](adr/0048-shared-point-collection.md).
 
 ### Model Lifecycle
 
@@ -334,6 +339,8 @@ updated in place during collection, then used for parent-side finalization.
 It is created before output stashing, so initialized data can remain parent-owned
 without being serialized to workers. `OutputList` combines child mappings while
 preserving their values' identity and rejects duplicate initial result keys.
+Its merged field requirements use the children's public properties, including
+power and weight dependencies needed by aggregation.
 Each output explicitly implements its own initial-result and running hooks.
 Rendering and writing options use separate model-private result keys, retaining
 original figures, axes and callbacks without recursive copying. The output's
@@ -442,11 +449,9 @@ executes children in declaration order. An empty requirement requests no fields;
 The public `outputs` argument retains model-book names, output instances and
 lists of either. Outputs are fully configured in their constructors; scientific
 datasets and algorithms are not constructor inputs or retained instance state.
-Point coordinate configuration is materialized in loaded data and stashed off
-running models. `get_calc_points(algo)` retrieves static `(n_points, 3)` or state-dependent
-`(n_states, n_points, 3)` locations from initialized configuration/loaded data.
-`OutputList` rejects disagreeing nonempty point requests instead of silently
-choosing a child's grid.
+When no target data is supplied, `get_calc_points(algo)` provides static
+`(n_points, 3)` or state-dependent `(n_states, n_points, 3)` locations before
+worker execution. An output list uses the first child that supplies locations.
 
 `calc_farm` evaluates requested grids in bounded point slices within each state
 chunk. `calc_outputs` uses the ordinary point engine to chunk requested locations,
@@ -462,7 +467,8 @@ without borrowing input coordinates. When points are requested without farm
 results it first calculates the required farm inputs, even with an empty output
 field list. Intermediate farm calculations honor the same state selection as
 point execution; state-dependent requested points are selected from the full
-algorithm state index in matching label order.
+algorithm state index in matching label order. With supplied farm results,
+their state labels and order are used unless the caller selects other states.
 Explicit output farm-field selections are merged with the
 `farm_results_default` preset for standard point-calculation inputs, without
 mutating either selection. An unrestricted output requirement retains all
@@ -486,9 +492,11 @@ statistics; finalization merges those statistics and handles formatting,
 rendering and whole-result writing with explicit run-local data. Private stateless
 helpers preserve the established numerical and plotting implementations.
 
-Unaggregated tables, maps, curve plots and single-file writers transport selected
-fields, then assemble their required state history once on the parent. Aggregated
-tables reuse the farm collector's physical reductions and worker statistics.
+Fresh unaggregated tables, maps, curve plots and single-file writers transport
+selected fields, then assemble their required state history once on the parent.
+Unaggregated tables over supplied results apply selections to the lazy dataset
+before loading field values. Aggregated tables reuse the farm collector's
+physical reductions and worker statistics.
 Arbitrary-point
 means eliminate the state axis on workers, transporting weighted sums and mass;
 dynamic coordinates follow the same reduction. Rotor plots need only initialized
@@ -508,25 +516,58 @@ Figure suppression propagates through its Python entry point without suppressing
 numerical output.
 See [ADR-0024](adr/0024-complete-output-adoption.md).
 
-`SliceData` owns numerical slice formatting above a private, non-rendering point
-collector. `SlicesData`, `FlowPlots2D` and `FlowAnimation` derive from `SliceData`;
+`PointResultsOutput` owns shared point collection for point collectors, writers,
+calculators and slices. Point roses share evaluation but return only bin
+statistics from workers. `SliceData` owns grid configuration,
+state/chunk selection and slice formatting.
+`SlicesData`, `FlowPlots2D` and `FlowAnimation` derive from `SliceData`;
 static data and plots never depend on animation settings or validation.
-Shared grids, masks and chunk buffers use neutral slice keys. Only mean
+Output coordinates are not part of `LoadedData`. `calc_farm()` prepares
+only the first configured source as run-owned model input under `FC.POINTS`.
+Static coordinates are shared across state chunks and borrowed as read-only
+broadcast views in workers. State-dependent coordinates follow the engine's
+state selection and chunking and use private point and component axes distinct
+from the scientific inputs. `calc_outputs()` instead
+passes the requested coordinates to `calc_points()`, which owns target data.
+Supplied targets bypass output coordinate preparation entirely. Large raw
+coordinate configuration is stashed off the output while it is running.
+Shared chunks use the aggregation-specific point result key; slice-only metadata
+and masks use `Model.var()`. Only mean
 reductions require point weights; state-resolved animations still accept
 supplied point fields without weights. See
-[ADR-0018](adr/0018-slice-first-output-hierarchy.md).
+[ADR-0048](adr/0048-shared-point-collection.md).
 
 Output payloads contain only fields and axes required by the configured result.
-Mean slices return weighted point sums, not state frames or per-state weights;
-selected state labels are retained only when explicitly returned. Roses return fixed-size
-bin numerators and denominators, with normalization thresholds applied globally.
+Mean slices return weighted point sums, not state frames or per-state weights,
+unless independent selections need retained histories. Generated point means
+and mean slices with compatible selections share one evaluated target block
+at a time; workers join only their reduced tiles within the state chunk.
+Mixed chains that need other calculation hooks retain shared state histories.
+Selected state labels are retained only when explicitly returned. Roses keep
+private fixed-size bin numerators and denominators alongside shared point
+fields, with normalization thresholds applied globally. Unweighted bin
+reductions do not request weights. See [ADR-0050](adr/0050-output-plot-and-rose-contracts.md)
+for bin-coordinate naming and failed-render cleanup.
 Layouts return selected turbine geometry and reduced colour values; algorithm
 layouts need no scientific payload. Negative positional
 selections retain bounded trailing candidates until final selection.
-Full-result datasets, file writers and animations retain the state-resolved
-fields their results actually require. Static coordinates cross worker boundaries
-once per tile and regain full public dimensions during dataset assembly. This
-private serialization contract does not change full-shaped data containers.
+Full-result datasets, single-file writers and animations retain the histories
+their results require. `OutputList.collect_results()` gives each child a shallow
+copy of the pending result keys, not a copy of the tiles or arrays. A child
+removes the keys it handles from its copy; the list releases those keys after
+all children have seen the batch. Count and calendar writers submit ready
+files in `collect_results()`. Chunk writers write private payloads in
+`calculate()` without adding them to the shared worker result. Interval writers
+keep an unfinished
+interval and, for point files, the target tiles of an incomplete state chunk.
+They share a batch of write jobs on the active engine, capped at one job per
+worker. Collection waits when the batch fills; finalization waits for the
+remaining jobs. Failure cleanup handles outstanding jobs before releasing
+backend resources. NetCDF4 reads and writes share a lock within each process.
+
+Static coordinates cross worker boundaries once per tile and regain full public
+dimensions during dataset assembly. This private serialization contract does
+not change full-shaped data containers.
 See [ADR-0019](adr/0019-reduced-output-payloads.md).
 
 `ModelBook.outputs` registers all promoted classes as lightweight presets.
@@ -538,8 +579,11 @@ before initialization or supply their own output instance.
 
 Plotting output constructors default to `show=False`; static model-book plotting
 presets and factories enable it, while animation presets/factories keep it
-disabled. Display is parent-side and blocking, after any
-configured file is saved. Animation objects remain locally referenced while
+disabled. Figure-producing output and YAML Matplotlib calls run on the main
+thread, never on an engine worker. Display blocks after any configured file
+is saved. If static flow, layout, state/turbine map, rotor, curve or rose
+rendering fails, its guard closes new figures without closing previously open figures.
+Animation objects remain locally referenced while
 playing at their configured frame rate; their figures close even on failure.
 `plot=False` returns numerical data without display. `Output.nofig=True`
 omits image-producing modes before initialization, field preparation and point
@@ -600,37 +644,65 @@ by a post-processing evaluation step. See
 The implemented farm family is:
 
 - `FarmResultsOutput`: retain ordered chunks and construct one dataset under
-	the `FC` result key for its grouping and state reduction, preserving retained
-	coordinates and optional names.
+  the fixed `FC` result key for its grouping and state reduction, preserving
+  retained coordinates and optional names. Shared chunk payloads merge selected
+  fields; `result_name_map` changes final keys without changing intermediate keys.
+- `FarmResultsWriter`: reuse farm collection and aggregation, then write one
+	NetCDF file with exactly the configured `file_name` during parent finalization.
+	It shares the fixed farm result key with collectors and other farm writers,
+	but returns no dataset. The `_write` model-book suffix selects this writer.
+	Unreduced runs retain selected histories; state means keep sufficient statistics.
 - `FarmResultsChunkWriter`: write one file in each state-chunk worker.
 - `FarmResultsCountWriter`: buffer ordered chunks and write fixed-size state
 	intervals, including multiple files from the final engine chunk.
 - `FarmResultsPeriodWriter`: buffer chronological datetime states and write
 	calendar days, Monday-based ISO weeks, months or years.
 
-Writers select their own fields. Buffered writers use model-private keys so
-they can run before or after a dataset collector without consuming its result.
-Without aggregation, farm fields keep state/turbine dimensions during chunk
-processing; uniform weights become state-only only at dataset creation.
+Writers select their own fields. Farm and point writers share their respective
+fixed aggregation payloads with collectors. Without aggregation, farm fields keep
+state/turbine dimensions during chunk processing; uniform weights become
+state-only only at dataset creation.
 Writer options and standard path transformations apply to every file. Count
 limits must be positive integers; period states must be chronological datetime
 values without `NaT`. See [ADR-0010](adr/0010-chunk-based-farm-outputs.md).
+Farm and point output classes use single inheritance. Count and calendar
+interval behavior is shared through composition. Single-consumer output helper
+classes are folded into their owning concrete output. See
+[ADR-0046](adr/0046-single-file-farm-writer-and-slice-ownership.md).
 
-The analogous point family is `PointResultsOutput`,
-`PointResultsChunkWriter`, `PointResultsCountWriter` and
-`PointResultsPeriodWriter`. The engine alone defines state/target chunks;
-`calculate()` consumes the supplied `TData`, never generates or rechunks points.
-Chunk writers write each tile on its worker, with both engine indices in the
-filename. Count/calendar writers assemble complete target slabs in run-local
-buffers before applying the shared state-interval policy. Unaggregated files preserve
-`(state, target, target_point)` fields and dynamic geometry, including all
-target points. Only algorithm-returned point datasets select target point zero
-and rename `target` to `point`.
+The analogous point family also includes `PointResultsWriter`, which assembles
+the selected point dataset and writes one exact-name file during parent
+finalization. It shares the collector's aggregation key and returns no dataset.
+The `_write` model-book suffix selects it for every point aggregation preset.
+`PointResultsOutput`, `PointResultsChunkWriter`, `PointResultsCountWriter` and
+`PointResultsPeriodWriter` complete the family. `calc_points()` and point
+`calc_outputs()` dispatch one state/target tile per chunk. Explicit engine
+limits are maxima, even when either axis does not divide evenly. `calc_farm()`
+dispatches state chunks only and evaluates points in an inner loop, with
+`chunk_size_points` bounding each block when configured. Supplied `TData` takes
+precedence over output-configured points. Otherwise the first available source
+prepares targets for all consumers, including those declared before it, without
+changing output execution order. Point `calc_outputs()` defaults to the point
+source's ambient setting. Precomputed point results determine the default state
+order; farm and model data are aligned by label. Multiple planes are matched
+to actual target locations rather than positional blocks.
+Chunk writers write each engine tile on its worker, with both engine
+indices in the filename. Count/calendar writers assemble each complete state
+chunk's target tiles during collection, then apply their own file boundaries.
+Standalone state-mean interval writers use interval statistics; compositions
+use shared raw fields when independent file boundaries or selections need them.
+Different aggregation keys remain independent. Within a shared payload,
+finalizers select their own fields before combining tiles. Turbine-weighted
+point calculators share only with calculators using the same weight source.
+Changing public result names does not alter the shared payloads or dimensions.
+Unaggregated files preserve `(state, target, target_point)` fields and dynamic
+geometry, including all target points. Point collectors expose their public
+datasets by selecting the first target point and renaming `target` to `point`.
 
 The point model-book family mirrors farm selectors, including ambient/waked
-filtering and count/chunk/day/week/month/year writers. Its separate variable
-dictionary provides `default` (WS, WD, TI, RHO, their ambient counterparts and
-weights) and `all`. `point_results` now uses `default`; choose
+filtering and single-file, count/chunk/day/week/month/year writers. Its separate
+variable dictionary provides `default` (WS, WD, TI, RHO, their ambient
+counterparts and weights) and `all`. `point_results` now uses `default`; choose
 `point_results_all` for additional calculated or precomputed fields. See
 [ADR-0026](adr/0026-analogous-point-result-outputs.md).
 Sequential's internal point collection explicitly retains all calculated fields,
@@ -686,22 +758,24 @@ writer file's own interval/tile. See
 ### Chunk-Based Flow Animations
 
 `FlowAnimation` replaces engine-owned animation hooks. It uses supplied
-`tdata` coordinates and fields when available. Otherwise, initialization loads
-one static XY, XZ or YZ point array into `loaded_data["extra_data"]`, eligible for engine
-shared storage. Grid bounds include all turbine positions. Farm workers evaluate
+`tdata` coordinates and fields when available. Otherwise, the algorithm
+requests a static XY, XZ or YZ grid before execution. Grid bounds include all
+turbine positions. Farm workers evaluate
 the shared points in blocks bounded by the active engine's `chunk_size_points`,
 using initialized point models and private copies of farm-ordered chunk inputs.
-Its constructor retains configuration only. Validation and preparation run
-during initialization, keeping the `ModelBook.outputs` registrations
-`"create_gif"` and `"create_mp4"` inexpensive and avoiding unused grids or
-scientific submodels. The `"chunk_gif_<chunk>"` and `"chunk_mp4_<chunk>"`
+Its constructor retains configuration only. Grid generation is deferred until
+the algorithm requests locations, keeping the `ModelBook.outputs` registrations
+`"create_gif"` and `"create_mp4"` inexpensive and avoiding unused grids.
+The `"chunk_gif_<chunk>"` and `"chunk_mp4_<chunk>"`
 factories select a single state chunk.
 
-`calculate()` returns numerical payloads; `update_results()` buffers only its
-private key in the explicit results mapping. `finalize_results()` assembles target
-tiles and state chunks in index order and saves one
-animation per variable. Rendering is parent-only, never concurrent in worker
-threads. Figures are closed on success or failure; write exceptions propagate.
+`calculate()` extends the shared point payload with private slice/overlay
+metadata; `collect_results()` buffers that public key once.
+`finalize_results()` assembles target
+tiles and state chunks in index order and saves one animation per variable,
+using one color scale for all its frames. Rendering is parent-only, never
+concurrent in worker threads. Figures are closed on success or failure; write
+exceptions propagate.
 Every animation adds its variable name before the filename extension, including
 single-variable selections: `ani.mp4` produces `ani_WS.mp4` for wind speed.
 Scientific block limits do not bound final animation memory.
@@ -714,7 +788,9 @@ while running; neither full selections nor grids/frames remain on the model.
 selected farm-order state-turbine traces to those same numerical payloads.
 Parent-side figure/animator hooks add a synchronized lower panel, optional layout
 annotations and a reference marker without duplicating scientific collection,
-chunk assembly, encoding or cleanup. The `dyn_wakes` example configures this
+chunk assembly, encoding or cleanup. The animator updates one line per turbine
+in place; ordinary artist-frame generators keep their existing behavior.
+The `dyn_wakes` example configures this
 class for its local `"create_turbine_gif"` and `"create_turbine_mp4"` registrations; global
 flow-only defaults remain unchanged. Global `"create_turbine_gif"` and
 `"create_turbine_mp4"` registrations select this two-panel class directly,
@@ -980,9 +1056,17 @@ subprocess.
   `-nf` omits image-only scientific work while retaining numerical outputs.
   See [ADR-0037](adr/0037-keyed-example-outputs.md).
 
-- Collector result keys are fixed by domain, spatial grouping and state
-  reduction. Farm and point totals have distinct keys; duplicates are rejected.
-  See [ADR-0036](adr/0036-domain-total-keys.md).
+- Collector result keys default to domain, spatial grouping and state reduction.
+  `result_name_map` can rename finalized results while intermediate keys remain
+  fixed; duplicate final keys are rejected. Farm and point totals have distinct
+  defaults. See [ADR-0036](adr/0036-domain-total-keys.md).
+
+- Point-related outputs derive from `PointResultsOutput` and share fields and
+  coordinates under fixed aggregation-specific `FC` keys, just as farm outputs
+  do. Only finalization selects each output's fields and final keys. Slice-only
+  metadata uses `Model.var()`. Supplied points or the first generated point
+  source take precedence over later configured grids. See
+  [ADR-0048](adr/0048-shared-point-collection.md).
 
 - Development closure includes an explicit coding-style review of changed code,
   separate from automated linting and formatting, with its result in the
@@ -1042,9 +1126,13 @@ subprocess.
 	curve scans remain explicit. YAML-only `plt`/Matplotlib artist calls are the
 	sole non-model exception. See
 	[ADR-0024](adr/0024-complete-output-adoption.md).
-- Slice data owns numerical point/grid collection independently of rendering;
-	flow plots and animations specialize `SliceData`, using neutral slice keys.
-	See [ADR-0018](adr/0018-slice-first-output-hierarchy.md).
+- Slice data specializes shared point collection independently of rendering;
+	flow plots and animations specialize `SliceData`. Farm and point writers
+	retain their composed interval policies and reuse collector payloads.
+	See [ADR-0048](adr/0048-shared-point-collection.md).
+- Layout JSON records use zero-based farm positions as keys under `turbines`;
+  IDs and names remain record fields. See
+  [ADR-0049](adr/0049-layout-json-positions.md).
 - Output workers eliminate dimensions not required by the final result and
 	return mergeable sufficient statistics instead of full state frames. Private
 	coordinate payloads may be compact while data containers/public datasets keep

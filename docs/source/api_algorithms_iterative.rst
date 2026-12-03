@@ -1,6 +1,5 @@
 Iterative algorithm
 ===================
-Iterates until convergence has been reached.
 
 .. toctree::
     :maxdepth: 2

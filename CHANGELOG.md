@@ -1248,3 +1248,58 @@ This major version introduces the concept of `Engines` which handle the chunking
     history across chunks.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.10.0](https://github.com/FraunhoferIWES/foxes/commits/v1.10.0)
+
+## v1.10.1
+
+- Outputs:
+  - Save farm or point results, including aggregates, to one NetCDF file with
+    the `_write` suffix. Count and calendar writers can write ready files in
+    parallel before the run ends.
+  - Point outputs in one call share the supplied locations or the first
+    configured grid, with independent field selections and result names.
+  - Layout JSON uses zero-based position keys under `turbines` so duplicate
+    names survive export and import. Convert existing name-keyed files.
+  - Point means, roses, tables and chunk writers use less memory by retaining
+    only the data they need.
+- Bug fixes:
+  - `DatasetStates` and `TKE2TI` no longer overestimate turbulence intensity by
+    50% before clipping when converting isotropic TKE.
+  - Fixed broken process pools on mean flow plots, oversized uneven state or
+    point chunks, and crashes during concurrent NetCDF4 reads and writes.
+  - Fixed outputs that leaked fields excluded by ambient/waked filters or lost
+    fields, weights or selections when combined. Mean interval writers no
+    longer depend on collector order, and interval writers reject duplicate paths.
+  - Fixed reused point results that lost state labels or order, rejected packed
+    locations, or returned inconsistent dimensions. Generated points no longer
+    ignore ambient settings or misalign state-dependent locations.
+  - Fixed slices that matched the wrong plane, rejected valid rotated grids,
+    or misaligned rotors and arrows. Scalar state selections no longer fail
+    with datetime or repeated labels, and grid conversion accepts the fixed
+    plane coordinate.
+  - Fixed zero-weight NaNs contaminating slice means, rose bins and layout
+    colours. Roses no longer misbin wrapped bearings, average directions
+    linearly, or select the wrong point across chunks. Fixed ignored sector
+    counts, misdrawn coarse or open-ended bins, and reductions that failed without
+    weights or when reducing a binning field.
+  - Fixed oversized layout canvases, missing columns in geographic XYH
+    exports, and wrong rotor sizes, boundary scales or membership legends.
+  - Fixed incorrect turbine positions or failed selections in curves and
+    heat maps, and misrendered heat maps with a single row or column.
+  - Fixed static plots returning the wrong figure without a colour bar and
+    plotting failures leaving new figures open. Animations no longer stop at
+    an empty frame, change colour scales between frames or require wind
+    vectors for scalar plots without arrows.
+  - `Iterative.calc_outputs()` no longer ignores state selections when
+    calculating missing farm results.
+- Documentation:
+  - Added an Algorithms guide and a calculation diagram, simplified the
+    Outputs guide and gallery, and clarified rotor positions in the yawed-wake
+    example.
+- Development:
+  - Require single inheritance and main-thread figure output. Check dependency
+    floors and refresh the dependency export before release.
+  - The example runner skips missing ICON-DREAM inputs and WindIO loaders
+    instead of aborting. It avoids Slurm submissions and releases closed
+    figures before starting workers.
+
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.10.1](https://github.com/FraunhoferIWES/foxes/commits/v1.10.1)

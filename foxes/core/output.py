@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from threading import current_thread, main_thread
 from typing import TYPE_CHECKING, Any, Callable, cast
 import pandas as pd
 import numpy as np
@@ -17,7 +18,12 @@ if TYPE_CHECKING:
     from xarray import Dataset
     from foxes.core.algorithm import Algorithm
     from foxes.core.data import FData, MData, TData
-    from foxes.core.model import Model
+    from foxes.core.model import Model, LoadedData
+
+
+def _require_main_thread(activity: str) -> None:
+    if current_thread() is not main_thread():
+        raise RuntimeError(f"{activity} must run on the main thread")
 
 
 class Output(DataCalcModel):
@@ -25,10 +31,13 @@ class Output(DataCalcModel):
 
     Engine workers call ``calculate`` on prepared NumPy data when required.
     Outputs with ``requires_chunk_calculation=False`` process supplied results
-    through initial results and parent-side finalization instead. The engine
-    calls ``update_results`` with ordered chunk payloads and ``finalize_results``
-    after all chunks have been processed. Outputs share result mappings and must
-    consume only their own pending keys.
+    through parent-side collection and finalization instead. The engine
+    calls ``collect_results`` with ordered chunk payloads and ``finalize_results``
+    after all chunks have been processed. Figure-producing outputs require the
+    main thread for their parent-side lifecycle; workers handle numerical
+    payloads only. Outputs share result mappings and must
+    consume only their own pending keys. ``result_name_map`` changes final
+    result keys without changing intermediate chunk or collected-result keys.
 
     Each output explicitly manages its own initialized results and data stash
     through the model lifecycle hooks.
@@ -46,6 +55,7 @@ class Output(DataCalcModel):
         tdata_variables: list[str] | None = None,
         show: bool = False,
         image_only: bool = False,
+        result_name_map: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -74,6 +84,9 @@ class Output(DataCalcModel):
         image_only
             Mark numerical payloads used exclusively by downstream images.
             Such companion outputs are also disabled by ``nofig``.
+        result_name_map
+            Map default final result keys to caller-selected keys. Results not
+            listed in the mapping keep their default keys. The mapping is copied.
         kwargs
             Additional parameters for ``DataCalcModel``.
         """
@@ -96,10 +109,50 @@ class Output(DataCalcModel):
             None if tdata_variables is None else list(tdata_variables)
         )
 
-        # Create the requested output directory without changing global configuration.
-        if not self.out_dir.is_dir():
-            print(f"{type(self).__name__}: Creating output dir {self.out_dir}")
-            self.out_dir.mkdir(parents=True)
+        # Own and validate final-key overrides without changing intermediate keys.
+        if result_name_map is not None and not isinstance(result_name_map, dict):
+            raise TypeError("Output: result_name_map must be a dict[str, str]")
+        if result_name_map is not None and any(
+            not isinstance(source, str)
+            or not source
+            or not isinstance(target, str)
+            or not target
+            for source, target in result_name_map.items()
+        ):
+            raise ValueError(
+                "Output: result_name_map keys and values must be nonempty strings"
+            )
+        self._result_name_map = {} if result_name_map is None else dict(result_name_map)
+
+    def get_result_key(self, result_name: str) -> str:
+        """Return the configured final key for one default result key.
+
+        Parameters
+        ----------
+        result_name
+            The default key used by this output.
+
+        Returns
+        -------
+        result_key
+            The mapped key, or ``result_name`` when no override is configured.
+        """
+        return self._result_name_map.get(result_name, result_name)
+
+    def _map_result_keys(self, results: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply final-key overrides, rejecting collisions rather than overwriting."""
+        # Build a fresh mapping so remapping cannot discard another result silently.
+        mapped: Dict[str, Any] = Dict(_name="output_results")
+
+        # Map every returned result independently and reject duplicate destinations.
+        for result_name, value in results.items():
+            result_key = self.get_result_key(result_name)
+            if result_key in mapped:
+                raise ValueError(
+                    f"{self.name}: Duplicate final output result key {result_key!r}"
+                )
+            mapped[result_key] = value
+        return mapped
 
     def _creates_figures(self) -> bool:
         """Identify image-only work from this output's current configuration."""
@@ -144,6 +197,7 @@ class Output(DataCalcModel):
         alive without retaining figures or scientific data on the output model.
         """
         if self.show and not self.nofig:
+            _require_main_thread(f"{self.name}: Figure display")
             import matplotlib.pyplot as plt
 
             plt.show(block=True)
@@ -197,12 +251,12 @@ class Output(DataCalcModel):
         raise NotImplementedError
 
     def get_calc_points(self, algo: Algorithm) -> np.ndarray | None:
-        """Return the calculation points required by this initialized output.
+        """Return calculation locations when no target data is supplied.
 
         Parameters
         ----------
         algo
-            Initialized algorithm owning the output's loaded calculation data.
+            Initialized algorithm supplying farm geometry and state information.
 
         Returns
         -------
@@ -213,12 +267,89 @@ class Output(DataCalcModel):
 
         Notes
         -----
-        ``calc_outputs`` obtains these points before dispatching engine chunks.
-        Farm outputs evaluate their points in bounded slices per state chunk.
-        ``calc_points`` ignores this hook and uses its supplied points or
-        precomputed point results.
+        The algorithm calls this hook before the output enters its running
+        lifecycle. ``calc_farm`` passes the locations as run-owned model inputs
+        for bounded point evaluation. ``calc_outputs`` forwards them to
+        ``calc_points``. Neither calls this hook when consuming supplied targets.
         """
         return None
+
+    def _get_calc_point_source(
+        self, algo: Algorithm
+    ) -> tuple[tuple[int, ...], np.ndarray, bool] | None:
+        """Return the source path, locations and ambient setting."""
+        points = self.get_calc_points(algo)
+        return None if points is None else ((), points, self._calc_points_ambient)
+
+    @property
+    def _calc_points_ambient(self) -> bool:
+        """Whether generated points should skip wakes by default."""
+        return False
+
+    def _prepare_farm_point_data(
+        self, algo: Algorithm, mdata: MData, fdata: FData, outputs: Sequence[Output]
+    ) -> Dict[str, Any] | None:
+        """Prepare generated targets in chunk-local data before sibling outputs.
+
+        Point sources can override this hook; the default does no calculation.
+
+        Parameters
+        ----------
+        algo
+            Running calculation algorithm.
+        mdata
+            Model chunk with the selected source's coordinates.
+        fdata
+            Farm fields for this state chunk.
+        outputs
+            Outputs in execution order.
+
+        Returns
+        -------
+        results
+            Completed worker results if all outputs could run blockwise, or
+            ``None`` to continue normal execution.
+        """
+        return None
+
+    def initialize(
+        self,
+        algo: Algorithm,
+        loaded_data: LoadedData | None = None,
+        force: bool = False,
+        verbosity: int = 0,
+    ) -> LoadedData:
+        """
+        Initialize the model.
+
+        Parameters
+        ----------
+        algo
+            The calculation algorithm.
+        loaded_data
+            Data that has already been loaded, to be extended by this function.
+            Keys are "coords", a dict with entries ``dim_name_str -> dim_array``;
+            "data_vars", a dict with entries ``name_str -> (dim_tuple, data_ndarray)``;
+            and "extra_data", a dict with non-array additional data.
+        force
+            Overwrite existing data.
+        verbosity
+            The verbosity level, where 0 is silent.
+
+        Returns
+        -------
+        loaded_data
+            The loaded data, containing the keys "coords", "data_vars", and
+            "extra_data".
+
+        """
+        # Create the requested output directory without changing global configuration.
+        if not self.out_dir.is_dir():
+            if algo.verbosity > 0:
+                print(f"{type(self).__name__}: Creating output dir {self.out_dir}")
+            self.out_dir.mkdir(parents=True)
+
+        return super().initialize(algo, loaded_data, force=force, verbosity=verbosity)
 
     def calculate(  # type: ignore[override]
         self,
@@ -261,7 +392,7 @@ class Output(DataCalcModel):
             chunk_results = Dict(_name=f"chunk_results_{k}")
         return chunk_results
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -269,7 +400,7 @@ class Output(DataCalcModel):
         point_data: Dataset | None = None,
         extra_data: dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
-        """Create parent-owned results before entering the running lifecycle.
+        """Create parent-owned collected results before entering the running lifecycle.
 
         Parameters
         ----------
@@ -286,23 +417,30 @@ class Output(DataCalcModel):
 
         Returns
         -------
-        output_results
-            Result-name keyed mapping, updated in place by parent-side output
-            hooks. Overrides may transfer large initialized data into it before
+        collected_results
+            Result-name keyed mapping, updated in place by parent-side collected
+            results hooks. Overrides may transfer large initialized data into it before
             ``set_running()`` removes raw configuration from worker models.
-        """
-        return Dict(_name="output_results")
 
-    def update_results(
+        Raises
+        ------
+        RuntimeError
+            If figure-producing output is requested outside the main thread.
+        """
+        if self._creates_figures():
+            _require_main_thread(f"{self.name}: Figure output")
+        return Dict(_name="collected_results")
+
+    def collect_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
         """
-        Update output results with latest new chunk results.
+        Update collected results with latest new chunk results.
 
         Parameters
         ----------
@@ -314,9 +452,11 @@ class Output(DataCalcModel):
             The number of target chunks
         new_chunk_results
             New chunk results, keys are result object names.
-            Values are dicts with keys (states_chunk_index, target_chunk_index)
-        output_results
-            Output results to be updated, keys are result object names
+            Values are dicts with keys (states_chunk_index, target_chunk_index).
+            Remove handled keys from this mapping. Other outputs can receive
+            the same payload objects, so do not mutate them in place.
+        collected_results
+            Overall collected results to be updated, keys are result object names
 
         """
         pass
@@ -326,10 +466,10 @@ class Output(DataCalcModel):
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """
-        Final update of the output results, after all chunks have been processed.
+        Create final output results from collected results, after all chunks have been processed.
 
         Parameters
         ----------
@@ -339,11 +479,16 @@ class Output(DataCalcModel):
             The number of state chunks
         n_chunks_targets
             The number of target chunks
+        collected_results
+            Overall collected results, keys are result object names
+
+        Returns
+        -------
         output_results
-            Output results to be updated, keys are result object names
+            The final result mapping, keys are result object names
 
         """
-        pass
+        return Dict(_name="output_results")
 
     def get_fpath(self, fname: str | Path) -> Path:
         """
@@ -465,11 +610,11 @@ class OutputList(Output):
 
     def _update_variables(self) -> None:
         """Combine child variable requirements, with ``None`` requesting all."""
-        # Merge requirements in declaration order rather than set iteration order.
+        # Merge public requirements, including aggregation dependencies, in order.
         for vrs in ["_mdata_variables", "_fdata_variables", "_tdata_variables"]:
             v: list[str] | None = []
             for o in self._outputs:
-                vrs0 = getattr(o, vrs)
+                vrs0 = getattr(o, vrs[1:])
                 if vrs0 is None:
                     v = None
                     break
@@ -506,7 +651,11 @@ class OutputList(Output):
             return None
         if all(a is b for a, b in zip(children, self.outputs)):
             return self
-        return OutputList(outputs=enabled, out_dir=self.out_dir)
+        return OutputList(
+            outputs=enabled,
+            out_dir=self.out_dir,
+            result_name_map=self._result_name_map,
+        )
 
     @property
     def outputs(self) -> list[Output]:
@@ -535,37 +684,49 @@ class OutputList(Output):
         return any(output.requires_chunk_calculation for output in self.outputs)
 
     def get_calc_points(self, algo: Algorithm) -> np.ndarray | None:
-        """Return the common calculation points required by child outputs.
+        """Return the first calculation-point source requested by child outputs.
 
         Parameters
         ----------
         algo
-            Initialized algorithm owning the children's loaded calculation data.
+            Initialized algorithm supplying farm geometry and state information.
 
         Returns
         -------
         points
-            Shared points for all point-dependent outputs, or ``None`` when
-            none of the child outputs requests calculation points.
-
-        Raises
-        ------
-        ValueError
-            If child outputs request different calculation points.
+            The first non-``None`` point source, shared by all point consumers.
+            ``None`` if no child requests calculation points.
         """
-        # A single calc_points call can only evaluate one shared point set.
-        points = None
-        for output in self.outputs:
-            output_points = output.get_calc_points(algo)
-            if output_points is None:
-                continue
-            if points is None:
-                points = output_points
-            elif not np.array_equal(points, output_points):
-                raise ValueError(
-                    f"{self.name}: Child outputs request different calculation points"
-                )
-        return points
+        source = self._get_calc_point_source(algo)
+        return None if source is None else source[1]
+
+    def _get_calc_point_source(
+        self, algo: Algorithm
+    ) -> tuple[tuple[int, ...], np.ndarray, bool] | None:
+        for index, output in enumerate(self.outputs):
+            source = output._get_calc_point_source(algo)
+            if source is not None:
+                path, points, ambient = source
+                return (index, *path), points, ambient
+        return None
+
+    def _prepare_farm_point_source(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        path: tuple[int, ...],
+        outputs: Sequence[Output],
+    ) -> Dict[str, Any] | None:
+        """Follow the run-local source path without changing child order."""
+        source = self.outputs[path[0]]
+        if len(path) == 1:
+            return source._prepare_farm_point_data(algo, mdata, fdata, outputs)
+        if isinstance(source, OutputList):
+            return source._prepare_farm_point_source(
+                algo, mdata, fdata, path[1:], outputs
+            )
+        raise RuntimeError(f"{self.name}: Invalid point source path {path}")
 
     def add_output(self, output: Output) -> None:
         """
@@ -577,6 +738,9 @@ class OutputList(Output):
             The output to be added
 
         """
+        assert not self.initialized, (
+            f"{self.name}: Cannot add output after initialization."
+        )
         # Keep preparation requirements synchronized with the output chain.
         self._outputs.append(output)
         self._update_variables()
@@ -594,7 +758,7 @@ class OutputList(Output):
         # Return child models for initialization and running-state propagation.
         return [output for output in self.outputs]
 
-    def get_initial_output_results(
+    def get_initial_collected_results(
         self,
         algo: Algorithm,
         model_data: Dataset | None = None,
@@ -602,33 +766,30 @@ class OutputList(Output):
         point_data: Dataset | None = None,
         extra_data: dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
-        """Combine children's initial results without overwriting shared keys.
+        """Create parent-owned collected results before entering the running lifecycle.
 
         Parameters
         ----------
         algo
             Calculation algorithm.
         model_data
-            Initial model dataset.
+            Initial model dataset before engine subset selection.
         farm_data
             Initial farm dataset or previous farm results.
         point_data
-            Initial target dataset, or ``None``.
+            Initial target dataset, or ``None`` for farm calculations.
         extra_data
             Non-array model inputs.
 
         Returns
         -------
-        output_results
-            Combined mapping retaining each child's initial result objects.
-
-        Raises
-        ------
-        ValueError
-            If children initialize the same result key.
+        collected_results
+            Result-name keyed mapping, updated in place by parent-side collected
+            results hooks. Overrides may transfer large initialized data into it before
+            ``set_running()`` removes raw configuration from worker models.
         """
         # Compose parent-owned data before any child enters its running lifecycle.
-        results = super().get_initial_output_results(
+        results = super().get_initial_collected_results(
             algo,
             model_data=model_data,
             farm_data=farm_data,
@@ -636,7 +797,7 @@ class OutputList(Output):
             extra_data=extra_data,
         )
         for output in self.outputs:
-            initial = output.get_initial_output_results(
+            initial = output.get_initial_collected_results(
                 algo,
                 model_data=model_data,
                 farm_data=farm_data,
@@ -646,7 +807,7 @@ class OutputList(Output):
             duplicates = results.keys() & initial.keys()
             if duplicates:
                 raise ValueError(
-                    f"{self.name}: Duplicate initial output result keys "
+                    f"{self.name}: Duplicate initial collected result keys "
                     f"from '{output.name}': {sorted(duplicates)}"
                 )
             # Preserve borrowed plain dictionaries and lists instead of wrapping them.
@@ -700,6 +861,16 @@ class OutputList(Output):
             model_results=model_results,
             chunk_results=chunk_results,
         )
+        if tdata is None:
+            path = mdata.extra_data.get(self.var("point_source"))
+            if path is not None:
+                results = self._prepare_farm_point_source(
+                    algo, mdata, fdata, path, self.outputs
+                )
+                if results is not None:
+                    chunk_results.update(results)
+                    return chunk_results
+
         # Execute children in declaration order while retaining earlier payloads.
         for o in self.outputs:
             if model_results is None and not o.requires_chunk_calculation:
@@ -714,16 +885,15 @@ class OutputList(Output):
             )
         return chunk_results
 
-    def update_results(
+    def collect_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        output_results: Dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
-        """
-        Update output results with latest new chunk results.
+        """Collect results in declaration order, then release handled keys.
 
         Parameters
         ----------
@@ -734,31 +904,38 @@ class OutputList(Output):
         n_chunks_targets
             The number of target chunks
         new_chunk_results
-            New chunk results, keys are result object names.
-            Values are dicts with keys (states_chunk_index, target_chunk_index)
-        output_results
-            Output results to be updated, keys are result object names
-
+            New results grouped by name and state/target chunk index. Each
+            child sees the same payloads; removing a key in one child does not
+            hide it from another. Keys handled by any child are removed after
+            all children have collected the batch.
+        collected_results
+            Shared run-local results updated by the children.
         """
-        # Let each child consume only its own pending output key.
-        for o in self.outputs:
-            o.update_results(
+        handled: set[str] = set()
+        for output in self.outputs:
+            # Share the tiles, not each child's removal of pending keys.
+            pending: Dict[str, Dict[tuple[int, int], Any]] = Dict()
+            dict.update(pending, new_chunk_results)
+            output.collect_results(
                 algo,
                 n_chunks_states,
                 n_chunks_targets,
-                new_chunk_results,
-                output_results,
+                pending,
+                collected_results,
             )
+            handled.update(new_chunk_results.keys() - pending.keys())
+        for key in handled:
+            del new_chunk_results[key]
 
     def finalize_results(
         self,
         algo: Algorithm,
         n_chunks_states: int,
         n_chunks_targets: int,
-        output_results: Dict[str, Any],
-    ) -> None:
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """
-        Final update of the output results, after all chunks have been processed.
+        Create final output results from collected results, after all chunks have been processed.
 
         Parameters
         ----------
@@ -768,15 +945,36 @@ class OutputList(Output):
             The number of state chunks
         n_chunks_targets
             The number of target chunks
+        collected_results
+            Overall collected results, keys are result object names
+
+        Returns
+        -------
         output_results
-            Output results to be updated, keys are result object names
+            The final result mapping, keys are result object names
 
         """
-        # Complete child unification and outstanding writes in declaration order.
+        # Assemble child results in declaration order without losing any results.
+        results = super().finalize_results(
+            algo,
+            n_chunks_states,
+            n_chunks_targets,
+            collected_results,
+        )
         for o in self.outputs:
-            o.finalize_results(
+            # Reject collisions before they can overwrite a sibling result.
+            child_results = o.finalize_results(
                 algo,
                 n_chunks_states,
                 n_chunks_targets,
-                output_results,
+                collected_results,
             )
+            duplicates = results.keys() & child_results.keys()
+            if duplicates:
+                raise ValueError(
+                    f"{self.name}: Duplicate output result keys {sorted(duplicates)}"
+                )
+            results.update(child_results)
+
+        # Allow a chain-level mapping to rename any finalized child results.
+        return self._map_result_keys(results)

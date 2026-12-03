@@ -13,8 +13,8 @@ from matplotlib.artist import Artist
 from foxes.core import States, Engine, WindFarm, Algorithm
 from foxes.models import ModelBook
 from foxes.core import Output, OutputList
-from foxes.models.outputs import FarmResultsOutput
-from foxes.models.outputs._point_data_output import PointDataOutput
+from foxes.core.output import _require_main_thread
+from foxes.models.outputs import FarmResultsOutput, SliceData
 from foxes.utils import Dict
 from foxes.config import get_output_path
 import foxes.constants as FC
@@ -304,7 +304,7 @@ def _run_output_model(
         output = deepcopy(algo.mbook.outputs[output_type])
     else:
         output = Output.new(output_type=output_type, **definition)
-    if state_labels is not None and isinstance(output, PointDataOutput):
+    if state_labels is not None and isinstance(output, SliceData):
         # Grid consumers also use this selection to restore requested state order.
         output.states_sel = state_labels
         output.states_isel = None
@@ -345,6 +345,8 @@ def _run_plot_functions(
     functions = definition.pop_item("functions")
     if definition:
         raise ValueError(f"Unexpected YAML plotting options: {list(definition)}")
+    if not nofig:
+        _require_main_thread("YAML Matplotlib output")
     obj = (
         None if nofig else plt if reference is None else _get_object(storage, reference)
     )

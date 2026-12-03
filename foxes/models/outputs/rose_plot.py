@@ -10,6 +10,7 @@ import numpy as np
 import foxes.constants as FC
 import foxes.variables as FV
 
+from ._get_fig import _close_new_figures_on_error
 from ._rose import _bins_get_figure, _rose_get_figure
 from ._rose_output import RoseOutput
 from ._variable_info import get_data_info
@@ -17,7 +18,7 @@ from ._variable_info import get_data_info
 if TYPE_CHECKING:
     from xarray import Dataset
 
-    from foxes.core import Algorithm, MData
+    from foxes.core import Algorithm
     from foxes.utils import Dict
 
 
@@ -63,11 +64,12 @@ class RosePlotOutput(RoseOutput):
         turbine
             Farm-order turbine index for farm data.
         point
-            Point index when using supplied point results.
+            Zero-based position in the input point order, independent of labels.
+            Negative positions count from the end.
         use_points
             Read point rather than farm fields.
         add_inf
-            Append an infinite final speed edge.
+            Append an infinite final speed edge if one is not already present.
         plot
             Return polar axes and frequency data when enabled; otherwise return
             only the frequency dataset.
@@ -117,21 +119,25 @@ class RosePlotOutput(RoseOutput):
         result
             Frequency dataset, or ``(axes, dataset)`` when plotting is enabled.
 
+        Notes
+        -----
+        Failed rendering, saving or display closes newly opened figures only.
         """
         plot_pars = output_results.pop(self.var("plot_pars"))
         if not self.plot or self.nofig:
             return data
-        axes, result = _rose_get_figure(
-            data,
-            self,
-            ws_var=self.ws_var,
-            wd_var=self.wd_var,
-            ret_data=True,
-            **plot_pars,
-        )
-        if self.to_file is not None:
-            axes.figure.savefig(self.get_fpath(self.to_file), bbox_inches="tight")
-        self._show_figures()
+        with _close_new_figures_on_error():
+            axes, result = _rose_get_figure(
+                data,
+                self,
+                ws_var=self.ws_var,
+                wd_var=self.wd_var,
+                ret_data=True,
+                **plot_pars,
+            )
+            if self.to_file is not None:
+                axes.figure.savefig(self.get_fpath(self.to_file), bbox_inches="tight")
+            self._show_figures()
         return axes, result
 
 
@@ -178,21 +184,6 @@ class StatesRosePlotOutput(RosePlotOutput):
             raise ValueError(f"{self.name}: Require three finite point coordinates")
         return points[None, :]
 
-    def get_calc_points_from_chunk(self, mdata: MData) -> np.ndarray:
-        """Return the configured location for bounded farm-chunk evaluation.
-
-        Parameters
-        ----------
-        mdata
-            Current model-data chunk; the configured location is state-independent.
-
-        Returns
-        -------
-        points
-            Fresh static coordinate array with shape ``(1, 3)``.
-        """
-        return np.asarray(self.location, dtype=float)[None, :]
-
 
 class WindRoseBinPlot(RoseOutput):
     """Reduce one field within configured wind-direction and wind-speed bins.
@@ -217,6 +208,9 @@ class WindRoseBinPlot(RoseOutput):
         to_file: str | None = None,
         plot_pars: dict[str, Any] | None = None,
         show: bool = False,
+        *,
+        point: int = 0,
+        use_points: bool = False,
         **kwargs: Any,
     ) -> None:
         """
@@ -226,6 +220,9 @@ class WindRoseBinPlot(RoseOutput):
             Field to reduce in each bin.
         ws_bins
             Increasing wind-speed bin edges in metres per second.
+            A final infinite edge is retained in the data. In the plot it
+            uses the previous bin width, or max(lower edge, 1 m/s) without
+            a preceding bin, and is labeled infinity.
         wd_sectors
             Number of wind-direction sectors.
         wd_var
@@ -236,6 +233,9 @@ class WindRoseBinPlot(RoseOutput):
             Farm-order turbine index.
         contraction
             ``weights``, ``mean_no_weights`` or ``sum_no_weights``.
+            Only ``weights`` requires state weights; it ignores zero-weight
+            samples. Directional means are circular, including means of
+            ``wd_var``.
         plot
             Return axes and binned data instead of only a dataset.
         to_file
@@ -245,16 +245,22 @@ class WindRoseBinPlot(RoseOutput):
         show
             Display the completed plot until its window closes, after writing
             any configured figure file. Numerical mode and ``nofig`` suppress it.
+        point
+            Zero-based position in the input point order, independent of labels.
+            Negative positions count from the end.
+        use_points
+            Bin point fields instead of farm fields.
         kwargs
             Common output configuration.
         """
-        super().__init__(show=show, **kwargs)
+        super().__init__(show=show, use_points=use_points, **kwargs)
         self.variable = variable
         self.ws_bins = tuple(ws_bins)
         self.wd_sectors = wd_sectors
         self.wd_var = wd_var
         self.ws_var = ws_var
         self.turbine = turbine
+        self.point = point
         self.contraction = contraction
         self.plot = plot
         self.to_file = to_file
@@ -281,20 +287,28 @@ class WindRoseBinPlot(RoseOutput):
         -------
         result
             Bin dataset in numerical mode, or ``(axes, dataset)`` when plotting.
+            If the reduced field is a binning field, its bin coordinate and
+            bounds use the ``bin_`` prefix; the reduced field keeps its name.
             A configured figure filename is written only after merging.
+
+        Notes
+        -----
+        Failed rendering, saving or display closes newly opened figures only.
         """
+        wd_dim, ws_dim = data[self.variable].dims
         parameters: dict[str, Any] = dict(
             variable=self.variable,
-            wd_var=self.wd_var,
-            ws_var=self.ws_var,
+            wd_var=wd_dim,
+            ws_var=ws_dim,
         )
         plot_pars = output_results.pop(self.var("plot_pars"))
         if not self.plot or self.nofig:
             return data
-        axes, result = _bins_get_figure(
-            data, self, **parameters, ret_data=True, **plot_pars
-        )
-        if self.to_file is not None:
-            axes.figure.savefig(self.get_fpath(self.to_file), bbox_inches="tight")
-        self._show_figures()
+        with _close_new_figures_on_error():
+            axes, result = _bins_get_figure(
+                data, self, **parameters, ret_data=True, **plot_pars
+            )
+            if self.to_file is not None:
+                axes.figure.savefig(self.get_fpath(self.to_file), bbox_inches="tight")
+            self._show_figures()
         return axes, result

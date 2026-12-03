@@ -81,7 +81,7 @@ def main(argv=None):
         "--outputs",
         help="The post-processing output models",
         nargs="+",
-        default=["slices", "flow_plot_xy_mean"],
+        default=["flow_plot_xy_mean"],
     )
     parser.add_argument(
         "-v",
@@ -104,14 +104,6 @@ def main(argv=None):
 
     mbook = foxes.models.ModelBook()
     mbook.outputs["farm_results"].fdata_variables.append(FV.AMB_WD)
-    mbook.outputs["slices"] = foxes.models.outputs.SlicesData(
-        plane="xy",
-        reduction="states",
-        positions=[90, 100],
-        variables=[FV.WS],
-        grid_pars=dict(resolution=50),
-        result_name="slices",
-    )
 
     ttype = foxes.models.turbine_types.PCtFile(args.turbine_file)
     mbook.turbine_types[ttype.name] = ttype

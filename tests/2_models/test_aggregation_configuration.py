@@ -88,6 +88,7 @@ def _point_data(states, spacing=1.0):
     "policy",
     [
         "",
+        "_write",
         "_write_n2",
         "_write_chunks",
         "_write_day",
@@ -112,6 +113,8 @@ def test_complete_preset_matrix(
     kind = (
         "Output"
         if not policy
+        else "Writer"
+        if policy == "_write"
         else "CountWriter"
         if policy == "_write_n2"
         else "ChunkWriter"
@@ -125,10 +128,13 @@ def test_complete_preset_matrix(
     assert output.ambient_vars is ambient
     assert output.waked_vars is waked
     if policy:
-        assert output.base_name == name
+        if policy == "_write":
+            assert output.file_name == f"{name}.nc"
+        else:
+            assert output.base_name == name
     if policy == "_write_n2":
         assert output.n_states_per_file == 2
-    elif policy not in ("", "_write_chunks"):
+    elif policy not in ("", "_write", "_write_chunks"):
         assert output.period == policy.removeprefix("_write_")
 
 
@@ -141,6 +147,89 @@ def test_named_farm_analysis_combines_filter_group_and_writer(book, policy):
     assert output.ambient_vars and not output.waked_vars
     if policy:
         assert output.base_name == name
+
+
+@pytest.mark.parametrize(
+    "domain,name,file_name,variables",
+    [
+        (
+            "farm",
+            "farm_results_write",
+            "farm_results.nc",
+            _farm_variable_sets()["default"],
+        ),
+        (
+            "farm",
+            "farm_results_P_write",
+            "farm_results_P.nc",
+            _farm_variable_sets()["P"],
+        ),
+        (
+            "farm",
+            "cluster_results_amb_analysis_mean_write",
+            "cluster_results_amb_analysis_mean.nc",
+            [FV.CAP, FV.AMB_CAPF, FV.EFF, FV.WEIGHT],
+        ),
+        (
+            "point",
+            "point_results_write",
+            "point_results.nc",
+            _point_variable_sets()["default"],
+        ),
+        (
+            "point",
+            "point_results_default_aggregate_all_mean_write",
+            "point_results_default_aggregate_all_mean.nc",
+            _point_variable_sets()["default"],
+        ),
+    ],
+)
+def test_single_file_writer_presets(book, domain, name, file_name, variables):
+    output = book.outputs[name]
+    expected_type = (
+        outputs.FarmResultsWriter if domain == "farm" else outputs.PointResultsWriter
+    )
+    assert type(output) is expected_type
+    assert output.file_name == file_name
+    selected = output.fdata_variables if domain == "farm" else output.tdata_variables
+    assert selected is not None
+    assert set(variables).issubset(selected)
+
+
+@pytest.mark.parametrize(
+    "domain,name,file_name",
+    [
+        ("farm", "farm_results_P_write", "farm_results_P.nc"),
+        ("point", "point_results_write", "point_results.nc"),
+        (
+            "point",
+            "point_results_default_aggregate_all_mean_write",
+            "point_results_default_aggregate_all_mean.nc",
+        ),
+    ],
+)
+def test_single_file_writer_preset_writes_exact_filename(
+    algorithm, tmp_path, monkeypatch, domain, name, file_name
+):
+    monkeypatch.setitem(config, FC.OUTPUT_DIR, tmp_path)
+    # Pin prebuilt model-book instances to this test's output directory.
+    algorithm.mbook.outputs[name].out_dir = tmp_path
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        if domain == "farm":
+            result = algorithm.calc_farm(outputs=name)
+        else:
+            point_data = _point_data(pd.date_range("2020", periods=5, freq="12h"))
+            # Supply every field selected by the default point preset.
+            for variable in _point_variable_sets()["default"]:
+                if variable not in point_data:
+                    point_data[variable] = xr.full_like(point_data[FV.WS], 1.0)
+            result = algorithm.calc_outputs(outputs=name, point_results=point_data)
+    assert result == {}
+    path = tmp_path / file_name
+    assert sorted(tmp_path.glob("*.nc")) == [path]
+    with xr.open_dataset(path) as data:
+        variables = {FV.AMB_P, FV.P} if domain == "farm" else {FV.WS}
+        assert variables.issubset(data.data_vars)
 
 
 @pytest.mark.parametrize(
