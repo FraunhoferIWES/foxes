@@ -31,7 +31,7 @@ python3 run.py -h
 Now run the `run.py` script, giving it the above folders, e.g.
 
 ```console
-"/path/to/icon/dream/output/folder/nc/baltic" "/path/to/eww/output/folder/eww_opendatabase.csv" "/path/to/eww/output/folder/power_curves"
+python3 run.py "/path/to/icon/dream/output/folder/nc/baltic/*.nc" "/path/to/eww/output/folder/eww_opendatabase.csv" "/path/to/eww/output/folder/power_curves"
 ```
 
 ## Output selection and automated runs
@@ -48,14 +48,17 @@ numerical slices, point data and NetCDF writers still run.
 python run.py "ICON_DREAM/*.nc" eww.csv power_curves --nofig
 ```
 
-The runner executes this example once, in a temporary directory. Its quick mode uses bounded local inputs and a local engine; generated files are removed.
-
-Quick mode generates a synthetic ICON grid, farm table and power curve locally;
-it never downloads ICON-DREAM or EuroWindWake data. Normal mode needs the prepared
-real files above.
+The runner executes this example in a temporary directory and removes generated
+files afterward. For a normal aggregate run, place or link the prepared inputs
+in this example directory under the names shown above. If there is no NetCDF
+file in `ICON_DREAM/`, no `eww.csv`, or no CSV curve in `power_curves/`, the
+runner reports the missing input and continues with the remaining examples.
+Quick mode generates a synthetic ICON grid, farm table and power curve locally
+and uses a local engine; it never downloads ICON-DREAM or EuroWindWake data.
 
 <!-- run-all: python run.py "ICON_DREAM/*.nc" eww.csv power_curves -->
 <!-- run-all-quick: python run.py icon.nc farms.csv curves --farms Synthetic -e numpy -->
+<!-- run-all-requires: "ICON_DREAM/*.nc" eww.csv "power_curves/*.csv" -->
 
 Verbosity (`-v`/`--verbosity`) defaults to `2`. Levels `2` and `3` print every returned
 result once, including non-farm and aggregated results; levels `0` and `1` suppress

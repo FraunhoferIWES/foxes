@@ -149,10 +149,6 @@ POINT_RESULTS = "point_results"
 """Identifier for point results dataset
 """
 
-SLICE_RESULTS = "slice_results"
-"""Identifier for shared slice-output chunk data
-"""
-
 TOTAL_FARM_RESULTS = "total_farm_results"
 """Identifier for results aggregated across all turbines
 """

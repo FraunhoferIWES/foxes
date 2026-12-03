@@ -460,7 +460,7 @@ def test_point_aggregation_public_keys(aggregate, states, key):
             point_results=_points(),
             outputs=[output, other],
         )
-    assert set(results) == {key, other._public_key}
+    assert set(results) == {key, other.get_result_key(other._results_key)}
     assert (FC.STATE in results[key].dims) is (not states)
     assert (FC.POINT in results[key].dims) is (aggregate is None)
 
@@ -650,6 +650,23 @@ def test_filtered_ambient_power_remains_an_efficiency_dependency(tmp_path):
     )
 
 
+def test_unrestricted_point_aggregation_hides_filtered_ratio_dependency():
+    power = np.array([1.0, 2.0, 9.0])
+    ambient = np.array([2.0, 4.0, 10.0])
+    points = _points().assign(
+        {
+            FV.P: (FC.POINT, power),
+            FV.AMB_P: (FC.POINT, ambient),
+            FV.EFF: (FC.POINT, power / ambient),
+        }
+    )
+    output = PointResultsOutput(aggregate_points="all", ambient_vars=False)
+    with foxes.Engine.new("numpy", chunk_size_points=2, verbosity=0):
+        result = _algorithm().calc_outputs(point_results=points, outputs=output)
+    assert FV.AMB_P not in result
+    np.testing.assert_allclose(result[FV.EFF], power.sum() / ambient.sum())
+
+
 @pytest.mark.parametrize("writer", [FarmResultsCountWriter, FarmResultsPeriodWriter])
 def test_interval_writer_workers_return_only_per_file_statistics(tmp_path, writer):
     options = dict(
@@ -836,7 +853,11 @@ def test_preset_mutation_updates_state_weight_requirements(prefix, parameter):
         if prefix == "farm_results"
         else FC.MEAN_TOTAL_POINT_RESULTS
     )
-    result_key = output._results_key if prefix == "farm_results" else output._public_key
+    result_key = (
+        output._results_key
+        if prefix == "farm_results"
+        else output.get_result_key(output._results_key)
+    )
     assert result_key == expected
     assert FV.WEIGHT in (
         output.fdata_variables if prefix == "farm_results" else output.tdata_variables

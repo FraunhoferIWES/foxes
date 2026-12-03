@@ -1,14 +1,14 @@
+import re
+from collections.abc import Callable, Generator
+from contextlib import nullcontext
+from copy import copy
+from pathlib import Path
+from typing import Any, cast
+
 import numpy as np
 import pandas as pd
 import xarray as xr
-import re
-import threading
-from copy import copy
-from collections.abc import Callable, Generator
 from scipy.interpolate import interpn
-from contextlib import nullcontext
-from pathlib import Path
-from typing import Any, cast
 
 from foxes.core import (
     Algorithm,
@@ -19,7 +19,7 @@ from foxes.core import (
     TData,
     map_with_engine,
 )
-from foxes.utils import import_module
+from foxes.utils import import_module, xarray_utils
 from foxes.data import STATES, StaticData
 from foxes.utils.wind_dir import uv2wd, wd2uv
 from foxes.config import config, get_input_path
@@ -41,10 +41,6 @@ def _is_pattern(path: Any) -> bool:
     return _PATTERN_CHARS.search(str(path)) is not None
 
 
-# Serialize netcdf4 file opens to avoid HDF5 attribute access errors in threaded reads.
-_NETCDF4_OPEN_LOCK = threading.Lock()
-
-
 def _read_nc_file(
     fpath: Path,
     coords: list[str],
@@ -59,7 +55,7 @@ def _read_nc_file(
     preprocess: Callable[[xr.Dataset], xr.Dataset] | None = None,
 ) -> xr.Dataset | np.ndarray | None:
     """Helper function for nc file reading"""
-    open_lock = _NETCDF4_OPEN_LOCK if nc_engine == "netcdf4" else nullcontext()
+    open_lock = xarray_utils._NETCDF4_LOCK if nc_engine == "netcdf4" else nullcontext()
     result: xr.Dataset | np.ndarray | None
     with open_lock:
         with xr.open_dataset(fpath, drop_variables=drop_vars, engine=nc_engine) as data:

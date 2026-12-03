@@ -33,7 +33,7 @@ def farm_bounds(algo: Algorithm, output_name: str) -> Dataset:
     bounds
         Dataset of ``FV.X``, ``FV.Y`` and ``FV.H`` on ``(state, turbine)``
         axes, broadcasting static positions across any state-dependent layouts.
-        It is initialization-local and must not be stored on an output model.
+        It is local to grid generation and must not be stored on an output model.
 
     Raises
     ------
@@ -135,8 +135,7 @@ def point_blocks(
         Farm-ordered scientific inputs, copied before downstream reordering.
     points
         Static ``(point, 3)`` or state-dependent ``(state, point, 3)``
-        coordinates. A matching state axis is already chunk-local; full-input
-        arrays are selected using the chunk's global offset.
+        coordinates. The state axis must already match the active chunk.
     models
         Initialized point models, treated as read-only throughout calculation.
     parameters
@@ -153,11 +152,14 @@ def point_blocks(
     Raises
     ------
     ValueError
-        If points are empty, the chunk limit is nonpositive, or state-dependent
-        coordinates cannot be selected without a state-chunk offset.
+        If points are empty, the chunk limit is nonpositive, or the coordinate
+        state axis does not match the active chunk.
     """
+    if points.ndim == 3 and points.shape[0] != mdata.n_states:
+        raise ValueError("Output point coordinates do not match the state chunk")
+
     # Wake evaluation expects downwind order, whereas output inputs use farm order.
-    md = deepcopy(mdata, {id(mdata.extra_data): mdata.extra_data})
+    md = deepcopy(mdata, {id(mdata.extra_data): mdata.extra_data, id(points): points})
     fd = deepcopy(fdata)
     order = fd[FV.ORDER]
     for data in (md, fd):
@@ -167,16 +169,6 @@ def point_blocks(
                 if values.shape[1] > 1:
                     data[variable] = values[np.arange(len(order))[:, None], order]
 
-    # Select only the active states when coordinates depend on the input state.
-    if points.ndim == 3 and points.shape[0] != md.n_states:
-        start = mdata.states_i0(counter=True)
-        if start is None or md.n_states is None:
-            raise ValueError(
-                "State-dependent output points require state chunk offsets"
-            )
-        points = points[start : start + md.n_states]
-        if points.shape[0] != md.n_states:
-            raise ValueError("Output point coordinates do not match the state chunk")
     n_points = points.shape[-2]
     if n_points == 0:
         raise ValueError("Output calculation points must not be empty")

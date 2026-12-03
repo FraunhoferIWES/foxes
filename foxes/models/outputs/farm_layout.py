@@ -12,6 +12,7 @@ from foxes.utils import Dict
 
 from . import _layout
 from ._dataset_output import DatasetOutput
+from ._get_fig import _close_new_figures_on_error
 from ._units import _power_unit, _set_units
 
 if TYPE_CHECKING:
@@ -23,7 +24,9 @@ if TYPE_CHECKING:
 class FarmLayoutOutput(DatasetOutput):
     """Render or export a layout supplied by the executing algorithm.
 
-    Configure layout rendering or export without retaining a farm.
+    Automatically sized figures have a 16-million-pixel canvas limit.
+    JSON export and dictionary results key turbine records by farm position,
+    preserving turbine IDs and names independently.
     """
 
     def _creates_figures(self) -> bool:
@@ -51,13 +54,21 @@ class FarmLayoutOutput(DatasetOutput):
             or ``write_json``.
         from_results
             Use calculated turbine positions instead of the algorithm's layout.
+            Calculated diameters, when present, are used for tables and rotors.
         results_state
             State position to use when ``from_results`` is enabled.
         D
             Rotor diameter in metres for normalization; ``None`` uses farm types.
         parameters
             Options for the chosen operation, including axes, annotations,
-            colours, boundary overlays and filenames.
+            colours, boundary overlays and filenames. Explicit ``figsize``
+            values are not subject to the automatic canvas limit. Geographic
+            figures use degrees and omit the projected boundary; projected
+            figures scale the boundary together with the turbines. Farm and
+            cluster coloring uses one category per membership, including an
+            ``<unassigned>`` category for missing memberships. Weighted mean
+            colors ignore zero-weight samples. Supplied axes and their figure
+            remain open after saving.
         show
             Display completed layout figures until their windows close, after
             writing any configured plot file. Data-only operations do not display.
@@ -72,9 +83,16 @@ class FarmLayoutOutput(DatasetOutput):
         self.D = D
         self.parameters = {} if parameters is None else dict(parameters)
 
+    @property
+    def fdata_variables(self) -> list[str] | None:
+        """Farm geometry and color fields required by this layout operation."""
+        if self.aggregate_turbines or self.aggregate_states:
+            return super().fdata_variables
+        return list(self._farm_variables())
+
     def _farm_variables(self) -> tuple[str, ...]:
         """Select geometry only when read from results, plus the colour field."""
-        fields = [FV.X, FV.Y, FV.H] if self.from_results else []
+        fields = [FV.X, FV.Y, FV.H, FV.D] if self.from_results else []
         color = self._color_by if self.running else self.parameters.get("color_by")
         if color is not None and color not in (FC.FARM, FC.CLUSTER):
             choice, _, variable = color.partition("_")
@@ -267,16 +285,16 @@ class FarmLayoutOutput(DatasetOutput):
             ):
                 name, operation = color, None
             dims, values = data["data_vars"][name]
-            weights = None
             if operation == "weights":
                 wdims, weights = data["data_vars"][FV.WEIGHT]
                 if wdims == (FC.STATE,):
                     weights = weights[:, None]
-            if operation is None and dims != (FC.TURBINE,):
-                raise KeyError(f"{self.name}: Unknown color_by '{color}'")
-            if operation == "weights":
-                compact["color"] = np.sum(values * weights, axis=0)
+                weighted = np.zeros_like(values, dtype=float)
+                np.multiply(values, weights, out=weighted, where=weights != 0)
+                compact["color"] = np.sum(weighted, axis=0)
             elif operation is None:
+                if dims != (FC.TURBINE,):
+                    raise KeyError(f"{self.name}: Unknown color_by '{color}'")
                 compact["color"] = values.copy()
             else:
                 compact["color"] = getattr(np, operation)(values, axis=0)
@@ -300,8 +318,8 @@ class FarmLayoutOutput(DatasetOutput):
         Returns
         -------
         geometry
-            Global state positions mapped to turbine-only ``X``, ``Y`` and ``H``.
-            Negative selection retains only bounded trailing candidates.
+            Global state positions mapped to turbine geometry, including ``D``
+            when available. Negative selection keeps only trailing candidates.
         """
         geometry: dict[int, dict[str, np.ndarray]] = {}
         if self.from_results and self.results_state is not None:
@@ -320,7 +338,8 @@ class FarmLayoutOutput(DatasetOutput):
                         if FC.STATE in data["data_vars"][v][0]
                         else data["data_vars"][v][1]
                     ).copy()
-                    for v in (FV.X, FV.Y, FV.H)
+                    for v in (FV.X, FV.Y, FV.H, FV.D)
+                    if v != FV.D or v in data["data_vars"]
                 }
         return geometry
 
@@ -375,7 +394,10 @@ class FarmLayoutOutput(DatasetOutput):
                     f"{self.name}: Layout state {self.results_state} is unavailable"
                 )
             fields.update(
-                {v: ((FC.TURBINE,), d) for v, d in geometry[position].items()}
+                {
+                    v: ((FC.TURBINE,), np.broadcast_to(d, (algo.n_turbines,)))
+                    for v, d in geometry[position].items()
+                }
             )
         color = parameters.get("color_by")
         if ordered and "color" in ordered[0]:
@@ -444,7 +466,11 @@ class FarmLayoutOutput(DatasetOutput):
             )
         if self.from_results and (not data.data_vars or self.results_state is None):
             raise ValueError(f"{self.name}: Supply farm results and results_state")
-        result = operations[self.operation](algo.farm, data, algo, self, **parameters)
-        if self.operation == "get_figure":
-            self._show_figures()
-        return result
+        operation = operations[self.operation]
+        if self.operation not in ("get_figure", "write_plot") or self.nofig:
+            return operation(algo.farm, data, algo, self, **parameters)
+        with _close_new_figures_on_error():
+            result = operation(algo.farm, data, algo, self, **parameters)
+            if self.operation == "get_figure":
+                self._show_figures()
+            return result

@@ -97,6 +97,9 @@ configuration remains on the selected output model.
 
 `support_rose_plot` selects `SupportWindRosePlotOutput` for native histogram
 frequencies at all regular-grid or scattered binned-state support points.
+Binned-field results keep the original scientific field name. If it is also
+a binning field, prefix only that bin dimension, coordinate and bounds
+attribute with `bin_`, for example `bin_AMB_REWS` and `bin_AMB_REWS_bounds`.
 
 The final adoption adds `state_turbine_map`, `state_turbine_table`,
 `point_calculator`, `rotor_point_plot` and `turbine_type_curves`.
@@ -120,8 +123,9 @@ There is no shared attribute registry or ownership bundle. Finalization consumes
 these private keys rather than exposing them as public results.
 
 `FC.FARM_RESULTS` names the unaggregated in-memory farm dataset and the shared
-intermediate payload key used by farm collectors and writers. Point writers use
-`model.var(FC.POINT_RESULTS)` for private interval buffers. A writer's file
+intermediate payload key used by farm collectors and writers. Farm and point
+interval writers use `output.var("file_intervals")` for unfinished files,
+separate from shared result keys. A writer's file
 `index` is distinct from the engine's `chunki_states`: count/period intervals
 can span chunks or split a single chunk.
 
@@ -163,15 +167,16 @@ uses `FC.MEAN_FARM_RESULTS`, `FC.MEAN_FARMS_RESULTS`,
 `FC.POINT_RESULTS` or `FC.TOTAL_POINT_RESULTS` for retained or aggregated points,
 and `FC.MEAN_POINT_RESULTS` or `FC.MEAN_TOTAL_POINT_RESULTS` with state reduction.
 These keys are fixed. Farm and point totals have distinct keys and can be
-combined; collectors with the same key cannot be combined in one output.
+combined. Collectors with the same key share intermediate fields and require
+distinct final keys through `result_name_map` when combined.
 These keys are distinct from `*_results_all`, which
 selects available fields without grouping.
 Writers inherit the domain-specific options. See
 [ADR-0027](adr/0027-domain-result-aggregation.md).
 `FarmResultsWriter(file_name=...)` and `PointResultsWriter(file_name=...)` write
 one dataset with exactly the configured filename and no interval suffix. They
-expose no dataset result of their own. The farm writer reuses the shared farm
-payload; the point writer uses an output-private collection key.
+expose no dataset result of their own. Both reuse their base collector's shared
+aggregation-specific payload.
 `PointResultsWriter` retains every target-point position for unaggregated point
 results. Both are selected by constructor or by the model-book `_write` suffix,
 which writes `<stem>.nc`.
@@ -210,16 +215,18 @@ syntax: `point_results_amb`, `point_results_amb_<variables>` and
 `point_results_waked_<variables>`. Writer names are
 `point_results_write_n<n_states_per_file>`, `point_results_write_chunks` and
 `point_results_write_<period>` for day/week/month/year. Buffered writers use
-model-private result and incomplete-tile keys, never `FC.POINT_RESULTS`. See
+the aggregation-specific point result key, with private write options. See
 [ADR-0010](adr/0010-chunk-based-farm-outputs.md).
 
-`SliceData`, `SlicesData`, `FlowPlots2D` and `FlowAnimation` share model-private
-`var("slice_chunks")` buffers, `var("slice_points")` shared extra data and,
-for partial state selections, `var("slice_selection")` loaded masks.
+`SliceData`, `SlicesData`, `FlowPlots2D` and `FlowAnimation` inherit shared
+point-result buffers. Farm runs receive grid coordinates under `FC.POINTS`;
+ordering/overlay metadata uses `var("slice_metadata")`, and partial state
+selections use `var("slice_selection")` loaded masks.
 `FlowAnimation` derives from `SliceData`, not the reverse; static slice and
 flow-plot data have no animation configuration or animation-labelled keys.
-Mean-slice payload fields use a singleton state axis for weighted point sums;
-they are not state frames. Farm sufficient-statistic payloads use `value`,
+Mean slices use shared sufficient statistics unless selections require retained
+histories. Point calculators with turbine weights namespace those statistics
+by their farm weight source. Farm sufficient-statistic payloads use `value`,
 `count` and, for population deviations, centred `m2` arrays. Rose `sum` and
 `weight` arrays are direction-by-speed bin accumulators, not scientific samples.
 These private payload shapes do not change data-container dimensions or the
@@ -316,6 +323,7 @@ mere spelling conveniences.
 | `FC.TARGET` | `target` | Target axis |
 | `FC.TPOINT` | `target_point` | Points within each target |
 | `FC.POINT` | `point` | Public point-result axis |
+| `FC.POINTS` | `points` | Run-owned calculation locations supplied to farm-output chunks |
 | `FC.XY` | `xy` | Two-component horizontal coordinate axis |
 | `FC.XYH` | `xyh` | Three-component x/y/height coordinate axis |
 | `FC.TARGETS` | `targets` | Target-coordinate data key |
@@ -342,11 +350,12 @@ selected farm states, but the resulting plane is shared by those states. See
 
 Adopted slice outputs use `plane` for the constructor choice `"xy"`, `"xz"` or
 `"yz"` and `reduction` for `"states"` or `"mean"`. `grid_pars` defines the
-requested coordinates, while `get_calc_points(algo)` exposes initialized points
-without retaining their arrays on the output. `result_name` names a composed
-output's returned value; private chunk-buffer keys use `Model.var()`.
-`FC.SLICE_RESULTS` identifies shared raw chunk data when slice outputs receive
-the same `TData` object; it is not a finalized result key.
+requested coordinates, while `get_calc_points(algo)` generates the grid only
+when the algorithm requests it. `result_name` names a composed
+output's returned value; private metadata keys use `Model.var()`.
+Slices share `FC.POINT_RESULTS` or `FC.MEAN_POINT_RESULTS` with point collectors,
+writers and other point consumers. These are intermediate aggregation keys;
+final output keys remain independent.
 The algorithm selector remains `outputs`, accepting names, instances and lists.
 Public point results retain `FV.X`, `FV.Y` and `FV.H` coordinate fields for
 precomputed reuse. NumPy slices use `(a, b, variable)` or

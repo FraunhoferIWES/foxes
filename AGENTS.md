@@ -21,6 +21,7 @@ rules without overriding them.
 ## Working Protocol
 
 - Ask before implementing when requirements are materially unclear.
+- Consult the user and obtain approval before introducing any new abstraction.
 - Make one focused, logical change at a time.
 - Do not refactor unrelated code or add dependencies without justification.
 - Deliver required tests, documentation, and decision records with the code.

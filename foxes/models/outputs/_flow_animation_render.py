@@ -27,10 +27,10 @@ if TYPE_CHECKING:
     from .flow_animations import FlowAnimation
 
 
-def turbine_frames(
-    farm: Dataset, turbines: tuple[int, ...], variable: str, fig: Figure, ax: Axes
-) -> Iterator[tuple[Figure, list[Line2D]]]:
-    """Reveal turbine histories in global state order without reducing data.
+def turbine_frame_update(
+    farm: Dataset, turbines: tuple[int, ...], variable: str, ax: Axes
+) -> Callable[[int], list[Line2D]]:
+    """Prepare reusable lines that reveal histories in global state order.
 
     Parameters
     ----------
@@ -40,31 +40,33 @@ def turbine_frames(
         Original turbine indices in plotting order.
     variable
         Farm field to plot against positional state counts.
-    fig
-        Caller-owned animation figure.
     ax
         Trace axes, receiving lines and an upper-right legend.
 
-    Yields
-    ------
-    frame
-        Figure and line artists for each state. Frame ``si`` shows
-        ``data[:si]``; the first history is empty. No figures are shown or saved.
+    Returns
+    -------
+    update
+        Callback updating the same line artists in place. Frame ``si`` shows
+        ``data[:si]``; the first history is empty.
     """
     ax.set_xlabel("State")
     ax.set_ylabel(variable)
-    colors = cycler(color="bgrcmyk")
+    ax.set_prop_cycle(cycler(color="bgrcmyk"))
     values = farm[variable].to_numpy()
-    labeled = set()
-    for si in range(len(values)):
-        artists = []
-        ax.set_prop_cycle(colors)
-        for ti in turbines:
-            label = None if ti in labeled else f"Turbine {ti}"
-            artists += ax.plot(range(si), values[:si, ti], label=label, animated=True)
-            labeled.add(ti)
-        ax.legend(loc="upper right")
-        yield fig, artists
+    states = np.arange(max(len(values) - 1, 0))
+    lines = [
+        ax.plot(states, values[:-1, ti], label=f"Turbine {ti}")[0] for ti in turbines
+    ]
+    ax.autoscale_view()
+    ax.legend(loc="upper right")
+
+    def update(index: int) -> list[Line2D]:
+        for turbine, line in zip(turbines, lines):
+            line.set_data(states[:index], values[:index, turbine])
+        return lines
+
+    update(0)
+    return update
 
 
 def _grid_data(
@@ -269,6 +271,8 @@ def _render_variable(
         animation = animator.animate(
             verbosity=max(verbosity - 1, 0), interval=1000 / output.fps
         )
+        if animation is None:
+            raise ValueError(f"{output.name}: No animation frames for '{variable}'")
         if verbosity > 1:
             print(f"{output.name}: Writing {path}")
             print(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -13,15 +15,30 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from foxes.utils import wd2uv
 
+from .grids import project_points
+
+
+@contextmanager
+def _close_new_figures_on_error() -> Iterator[None]:
+    """Release figures opened by a failed parent-side plot operation."""
+    existing = set(plt.get_fignums())
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
+
 
 def _draw_rotor_overlay(
     hax: Any,
     show_rotor_dict: dict[str, Any],
-    xlabel: str | None,
-    ylabel: str | None,
     rotor_plane: str | None,
     rotor_slice: dict[str, Any] | None,
     animated: bool,
+    x_direction: float,
 ) -> list[Any]:
     """Draw projected rotors on the supplied axes without changing source arrays.
 
@@ -32,10 +49,6 @@ def _draw_rotor_overlay(
     show_rotor_dict
         Turbine arrays ``X``, ``Y``, ``H``, ``D`` in metres, ``turb_angle`` in
         degrees, and a Matplotlib ``color``.
-    xlabel
-        Horizontal label used to infer a plane when ``rotor_plane`` is ``None``.
-    ylabel
-        Vertical label used to infer a plane when ``rotor_plane`` is ``None``.
     rotor_plane
         ``"xy"``, ``"xz"`` or ``"yz"``; unrecognized planes draw no artists.
     rotor_slice
@@ -43,22 +56,34 @@ def _draw_rotor_overlay(
         ``tol`` in metres. Only intersecting turbine centres are retained.
     animated
         Mark created artists for animation.
+    x_direction
+        Wind direction defining the projected x axis for vertical slices.
 
     Returns
     -------
     artists
         Added rotor lines or projected ellipses, in turbine order.
     """
+    if rotor_plane in ("xz", "yz"):
+        points = np.column_stack([show_rotor_dict[axis] for axis in ("X", "Y", "H")])
+        projected = project_points(points, rotor_plane, x_direction)
+        show_rotor_dict = {
+            **show_rotor_dict,
+            "X": projected[:, 0],
+            "Y": projected[:, 1],
+            "turb_angle": show_rotor_dict["turb_angle"] + (270 - x_direction),
+        }
+        if rotor_slice is not None:
+            projection_error = (
+                4 * np.finfo(float).eps * np.max(np.abs(points), initial=0)
+            )
+            rotor_slice = {
+                **rotor_slice,
+                "tol": rotor_slice.get("tol", 0.0) + projection_error,
+            }
     data_dict = _filter_rotors(show_rotor_dict, rotor_slice)
     if data_dict is None or len(data_dict["D"]) == 0:
         return []
-    if rotor_plane is None:
-        if (xlabel == "x [m]") and (ylabel == "y [m]"):
-            rotor_plane = "xy"
-        elif (xlabel == "x [m]") and (ylabel == "z [m]"):
-            rotor_plane = "xz"
-        elif (xlabel == "y [m]") and (ylabel == "z [m]"):
-            rotor_plane = "yz"
 
     if rotor_plane == "xy":
         return _draw_horizontal_rotors(hax, data_dict, animated)
@@ -229,6 +254,7 @@ def get_fig(
     show_rotor_dict: dict[str, Any] | None = None,
     rotor_plane: str | None = None,
     rotor_slice: dict[str, Any] | None = None,
+    x_direction: float = 270,
 ) -> Any:
     """Render one flow-field state on new or caller-supplied axes.
 
@@ -253,6 +279,7 @@ def get_fig(
         Figure size in inches when creating a figure.
     ax
         Caller-owned axes to draw on without replacing or clearing them.
+        If ``fig`` is supplied, it must own these axes.
     levels
         Contour levels; ``None`` selects a pseudocolor mesh.
     cmap
@@ -292,30 +319,43 @@ def get_fig(
         axis labels and uses xy coordinate-label defaults.
     rotor_slice
         Centre filter with keys ``axis`` (``"x"`` or ``"y"``), ``value`` and
-        absolute ``tol`` in metres; ``None`` draws every rotor.
+        absolute ``tol`` in the slice frame; ``None`` draws every rotor.
+    x_direction
+        Wind direction in degrees defining the projected x axis in vertical
+        slices. Wind vectors show their in-plane horizontal component only.
 
     Returns
     -------
     frame
-        Figure when adding a color bar; otherwise the supplied ``fig`` value
-        (possibly ``None``). With return flags, a tuple containing that value,
+        Figure containing the plotted axes, with or without a color bar.
+        With return flags, a tuple containing that figure,
         then ``si`` if ``ret_state``, then the artist list if ``ret_im``.
         Artists are ordered as field, quiver, animated title, then rotors;
         absent artists are omitted. No figure is saved, shown or closed.
-    """
 
-    if fig is None:
-        hfig = plt.figure(figsize=figsize)
-    else:
-        hfig = fig
+    Raises
+    ------
+    ValueError
+        If the supplied axes do not belong to the supplied figure.
+    """
     if ax is None:
+        hfig = plt.figure(figsize=figsize) if fig is None else fig
         hax = hfig.add_subplot(111)
     else:
         hax = ax
+        hfig = ax.get_figure()
+        if hfig is None or (fig is not None and fig is not hfig):
+            raise ValueError("Flow plot axes must belong to the requested figure")
 
     im = _field_image(hax, data[si], x_pos, y_pos, levels, cmap, vmin, vmax, animated)
-    qv = _quiver_image(hax, quiv, si, x_pos, y_pos, animated)
     xlabel, ylabel = _label_axes(hax, x_pos, y_pos, xlabel, ylabel, rotor_plane)
+    if rotor_plane is None:
+        rotor_plane = {
+            ("x [m]", "y [m]"): "xy",
+            ("x [m]", "z [m]"): "xz",
+            ("y [m]", "z [m]"): "yz",
+        }.get((xlabel, ylabel))
+    qv = _quiver_image(hax, quiv, si, x_pos, y_pos, animated, rotor_plane, x_direction)
     ttl = _plot_title(hax, s, title, animated)
 
     if invert_axis == "x":
@@ -328,11 +368,10 @@ def get_fig(
         imr = _draw_rotor_overlay(
             hax=hax,
             show_rotor_dict=show_rotor_dict,
-            xlabel=xlabel,
-            ylabel=ylabel,
             rotor_plane=rotor_plane,
             rotor_slice=rotor_slice,
             animated=animated,
+            x_direction=x_direction,
         )
 
     if add_bar:
@@ -340,23 +379,19 @@ def get_fig(
         cax = divider.append_axes("right", size="5%", pad=0.05)
         vlab = vlabel if vlabel is not None else var
         hfig.colorbar(im, cax=cax, orientation="vertical", label=vlab)
-        out: Any = hfig
-    else:
-        out = fig
-
     artists = [artist for artist in [im, qv, ttl] if artist is not None] + imr
-    return _frame_result(out, si, artists, ret_state, ret_im)
+    return _frame_result(hfig, si, artists, ret_state, ret_im)
 
 
 def _frame_result(
-    figure: Figure | None, si: int, artists: list, ret_state: bool, ret_im: bool
+    figure: Figure, si: int, artists: list, ret_state: bool, ret_im: bool
 ) -> Any:
     """Package one frame using the established conditional tuple layout.
 
     Parameters
     ----------
     figure
-        Figure return value, possibly ``None`` without a color bar.
+        Figure containing the frame.
     si
         Positional state index.
     artists
@@ -446,6 +481,8 @@ def _quiver_image(
     x_pos: np.ndarray,
     y_pos: np.ndarray,
     animated: bool,
+    plane: str | None,
+    x_direction: float,
 ) -> Any:
     """Draw subsampled wind vectors without changing their source arrays.
 
@@ -464,6 +501,11 @@ def _quiver_image(
         Vertical grid coordinates, shape ``(n_y,)``.
     animated
         Mark vectors for animation.
+    plane
+        Plot plane; vertical slices project horizontal wind onto their
+        horizontal axis and have no inferred vertical velocity.
+    x_direction
+        Wind direction defining the projected x axis for vertical slices.
 
     Returns
     -------
@@ -473,12 +515,17 @@ def _quiver_image(
     if quiv is None or quiv[0] is None:
         return None
     stride, options, direction, speed = quiv
-    vectors = wd2uv(direction[si], speed[si])
+    if plane in ("xz", "yz"):
+        in_frame = wd2uv(direction[si] + (270 - x_direction), speed[si])
+        horizontal = in_frame[..., 0 if plane == "xz" else 1]
+        vertical = np.zeros_like(horizontal)
+    else:
+        horizontal, vertical = np.moveaxis(wd2uv(direction[si], speed[si]), -1, 0)
     return ax.quiver(
         x_pos[::stride],
         y_pos[::stride],
-        vectors[:, :, 0].T[::stride, ::stride],
-        vectors[:, :, 1].T[::stride, ::stride],
+        horizontal.T[::stride, ::stride],
+        vertical.T[::stride, ::stride],
         animated=animated,
         **options,
     )

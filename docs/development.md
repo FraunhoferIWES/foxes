@@ -122,7 +122,8 @@ For the remaining adopted writers, tables, maps, points and metadata plots, run
 Supplied plain tables must bypass both farm calculation and backend dispatch,
 including in mixed lists. Check lifecycle restoration, reordered states,
 unchanged inputs, static/scalar fields, unit normalization, reuse and NetCDF
-writing. Aggregating tables and fresh scientific runs must retain chunk
+writing. Check that selecting lazy inputs loads only the required blocks.
+Aggregating tables and fresh scientific runs must retain chunk
 collection; compare supplied-result reductions with fresh calculations.
 These cases verify all algorithm entry points, uneven NumPy/thread/process
 chunks, state-free weighted point payloads, dynamic coordinates, original-order
@@ -133,7 +134,7 @@ For constructor-defined evaluation, layout, rose and slice outputs, also run
 `uv run pytest tests/2_models/test_output_contract.py tests/0_consistency/test_output_grids.py tests/2_models/model_smoke/test_output_nc_writers.py -q`.
 These tests exercise all three algorithm entry points, unchanged string/list
 selectors, actual supplied target ordering, precomputed reuse without science,
-disagreeing composed grids, bounded point blocks, all planes, state selection,
+first-source reuse across composed grids, bounded point blocks, all planes, state selection,
 YAML execution and single-write multi-plane datasets. They also verify that all
 adopted consumers are registered as lightweight model-book presets, that slice
 factories validate plane/reduction choices, and that named presets execute
@@ -144,11 +145,18 @@ weighted means are checked in every plane in both NumPy and xarray formats.
 Run `uv run pytest tests/2_models/test_output_payloads.py -q` for compact worker
 payloads. Synthetic cases assert eliminated dimensions, fixed-size rose bins,
 selected layout geometry and singleton static coordinates,
-not just final numerical parity. They cover uneven chunks, zero-weight NaNs,
+not just final numerical parity. Generated means also check point-block limits
+and the absence of whole-grid state histories. The tests cover uneven chunks,
+zero-weight NaNs,
 turbine-dependent weights,
 negative point/state positions, global denominator thresholds, optional flow
-vectors/overlays and NumPy/thread/process parity. Full datasets, animation frames
-and unaggregated interval writers retain their required state-resolved fields.
+vectors/overlays and NumPy/thread/process parity. Full datasets and animation
+frames retain their required state-resolved fields. Interval writer tests check
+file submission during collection, independent storage for the unwritten remainder
+and shared tile retention with nested outputs in either order. Chunk writer
+tests check files and the absence of writer-only data in worker results. Engine
+tests check that writes overlap on the existing worker pool, share a bounded batch across
+writers and finish or are cleaned up before the calculation returns.
 Run `uv run pytest tests/2_models/test_result_aggregation.py -q` for domain
 aggregation. Verify `aggregate_turbines`, `aggregate_points` and independent
 `aggregate_states`, physical sums/means, recomputed power ratios, mixed-unit
@@ -161,8 +169,12 @@ Single-file farm writing is covered in `test_farm_results_outputs.py` and
 collectors for every turbine/state aggregation, compose multiple writers,
 retain exact filenames and units, propagate failures, keep write options
 parent-owned, and exercise fresh and supplied results on NumPy/process engines.
-Slice collection is owned directly by `SliceData`; its existing contract,
-payload and animation suites cover the folded-in grid lifecycle.
+Point collection is owned by `PointResultsOutput`; slices own their grid
+configuration and formatting. The point, contract, payload and animation suites
+verify shared aggregation keys, retained array identities, independently filtered
+final results and partial selections in both output orders. Check reused state
+labels and packed locations, geometry-based plane matching, independent farm
+weights and target weights, and ambient parity across generated-point runs.
 Run `uv run pytest tests/2_models/test_output_units.py tests/2_models/turbine_models/test_evaluation.py -q`
 for output unit metadata and power conversion. Check returned and written
 farm/point datasets, renamed tables/slices, rose frequencies, normalized rotor
@@ -198,7 +210,9 @@ noninteractive rendering. Tests never use `show=True`, including mocked checks.
 The shared pytest configuration disables display on test-owned model-book
 presets/factories and rejects enabled display at the output hook. Tests verify
 suppression, unchanged results, real encoded files, frame rates and figure
-cleanup. Static model-book plotting presets normally enable display; animation
+cleanup. Failure cases check that plots preserve caller-owned figures and
+release newly opened figures, including earlier frames in a failed flow plot.
+Static model-book plotting presets normally enable display; animation
 presets do not. Set `show=False` for headless scripts rather than changing the
 library's backend or swallowing warnings. See
 [ADR-0021](adr/0021-noninteractive-animation-and-tests.md).
@@ -219,9 +233,11 @@ selected/reordered state labels and multiple target chunks on NumPy, single,
 threads and process engines. Iterative-to-point reuse must respect supplied
 farm fields, including explicitly changed thrust coefficients, without
 requiring an intervening output-only calculation.
-Memory checks verify that loaded grids and state-sized boolean selection masks
-stay out of running model instances, raw configuration is restored from the
-lifecycle stash, and worker calculations leave model serialization unchanged.
+Memory checks verify that coordinates are not loaded during initialization and
+that grids and state-sized boolean selection masks stay out of running model
+instances. Supplied targets bypass grid generation. Tests check that raw
+configuration is restored from the lifecycle stash, and worker calculations
+leave model serialization unchanged.
 Plotting-output regressions in `tests/2_models/test_remaining_outputs.py` also
 attach non-serializable sentinels to real figures, require running output
 serialization below 32 KiB, and verify exact parent figure/axes reuse through
@@ -420,6 +436,13 @@ against the current project version and the last released version on `main`.
 Do not treat prior changelog or documentation prose as evidence when code or
 tests contradict it.
 
+- Check the versions allowed by `pyproject.toml` for direct build, runtime,
+  and optional dependencies against current public [OSV advisories](https://osv.dev/).
+  Check all admitted stable, non-yanked versions, not just the resolved
+  versions. See [Security Floors](#security-floors) for scope.
+- After finalizing the dependency floors, regenerate `pkg_info.txt` from the
+  repository root using the exact command in its header:
+  `uv export --no-hashes --all-extras --format requirements-txt -o pkg_info.txt`.
 - Run the repository-wide style and type checks with
   `uv run pre-commit run --all-files`. Review Python docstrings against
   [docstring conventions](docstrings.md), including public constructors,
@@ -431,10 +454,15 @@ tests contradict it.
   Do not use Markdown subheadings for categories. Report each changed class
   at most once, remove implementation-level detail, and verify every claim
   against the code and the `main` release baseline. List all release bug fixes.
-- Review every `docs/source/` page for current facts, useful level of detail,
-  working links and references. Replace outdated `versionadded` and
-  `versionchanged` entries on `index.rst` with no more than three entries for
-  the release.
+- Review every `docs/source/` page for accuracy, precision, and working links
+  and references. Make user-facing guides easy to follow: lead with common
+  tasks and simple examples, and keep implementation detail and narrow
+  scenarios in the relevant reference or developer guide. Replace outdated
+  `versionadded` and `versionchanged` entries on `index.rst` with no more than
+  three entries for the release.
+- Check that the [output notebook](../notebooks/outputs.ipynb) shows every
+  public visual output type with a short, runnable example and a brief
+  explanation of what to look for.
 - Keep `AGENTS.md` focused on guardrails and links. Verify architecture,
   naming, development guidance, ADR status and content, and other related
   documentation for accuracy and contradictions.
@@ -502,7 +530,7 @@ uv run pytest tests/2_models/test_point_results_outputs.py tests/2_models/test_f
 
 Point regressions use immutable synthetic `TData` and temporary real NetCDF
 files. They cover both engine chunk axes, exact count/calendar intervals,
-ISO week years, ambient/waked selections, independent writer buffers, dynamic
+ISO week years, ambient/waked selections, shared collector/writer buffers, dynamic
 geometry and every target point. Real NumPy/thread/process calculations and
 precomputed-point runs verify model-book default/all selectors without giving
 outputs responsibility for scientific chunking. Packing, filename transforms,
@@ -719,9 +747,15 @@ spawn CLI/shell processes or skip under `CONDA_BUILD`.
 
 ## Running Examples
 
-Every example directory owns exactly one `run-all` and one `run-all-quick`
-command marker in its README. Additional tutorial commands are not aggregate
-runner entries. Every Python script remains a monolithic tutorial, with a
+Every example directory owns exactly one `run-all` marker and one
+`run-all-quick` command marker in its README. Use `run-all: skip "reason"`
+instead of a normal command for an example that must run outside the aggregate
+runner, such as a Slurm job. Additional tutorial commands are not aggregate
+runner entries. A README can declare required local input files for normal mode
+in a `run-all-requires` marker. List example-relative paths or glob patterns
+using shell quoting. Each must match at least one file; the runner reports
+unmatched patterns and skips that example. Quick mode ignores this marker.
+Every Python script remains a monolithic tutorial, with a
 callable `main(argv=None)` and normal CLI launch. This is an explicit exception
 to the usual function-size guideline.
 
@@ -733,8 +767,10 @@ uv run python examples/run_all.py --include compare_wakes --nofig
 
 The runner copies each example into a temporary directory, restores the working
 directory, FOXES configuration (including UTM state), backend/interactive mode,
-and removes its figures and generated files even on failure. Normal aggregate
-runs also discard files; run an individual script to retain its outputs.
+and removes its figures and generated files even on failure. Run the runner on
+the main thread; it reclaims closed figure cycles before starting the next
+example. Normal aggregate runs also discard files; run an individual script to
+retain its outputs.
 `--quick` selects bounded local fixtures independently of `--nofig`.
 `--nofig` suppresses images, including animation files and their point grids.
 Explicit numerical slices, point data, NetCDF writers and input reductions
@@ -753,9 +789,10 @@ runs. See [ADR-0023](adr/0023-in-process-example-runs.md).
 Execute the user-oriented output notebook with
 `uv run pytest --nbmake notebooks/outputs.ipynb --nbmake-timeout=300 -q`.
 It is a visual gallery using 288 synthetic weighted wind cases, 12 public-curve
-turbines and a bounded NumPy engine. Examples cover efficiency layouts/maps,
-wind roses, horizontal/vertical wake fields, turbine curves, rotor quadrature
-and two embedded GIFs. Horizontal maps and animations use 240-by-160 grids;
+turbines and one process engine reused throughout. Examples cover efficiency layouts/maps,
+turbine, point, native support and binned-value wind roses, horizontal/vertical
+wake fields, turbine curves, rotor sampling and two embedded GIFs.
+Horizontal maps and animations use 240-by-160 grids;
 vertical maps use 240-by-100 grids. Flow examples select individual cases, and
 the movies select 24 independent steady states rather than a time history.
 GIFs are embedded before their temporary files are removed. Keep the gallery

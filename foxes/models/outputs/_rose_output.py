@@ -1,4 +1,4 @@
-"""Mergeable rose histograms without state-sized worker return arrays."""
+"""Rose histograms with shared point evaluation and private bin accumulators."""
 
 from __future__ import annotations
 
@@ -11,9 +11,10 @@ import foxes.constants as FC
 import foxes.variables as FV
 from foxes.utils import Dict
 
-from ._dataset_output import DatasetOutput
+from ._aggregation import _DIRECTIONS, _angle
 from ._result_data import _Results
 from ._units import _normalize_farm_power, _power_unit, _set_units
+from .point_results import PointResultsOutput
 
 if TYPE_CHECKING:
     from xarray import Dataset
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
     from foxes.core.model import LoadedData
 
 
-class RoseOutput(DatasetOutput):
+class RoseOutput(PointResultsOutput):
     """Reduce selected farm/point samples into fixed-size bin accumulators."""
 
     ws_bins: Sequence[float]
@@ -34,6 +35,31 @@ class RoseOutput(DatasetOutput):
     variable: str
     add_inf: bool
     plot_pars: dict[str, Any]
+
+    def __init__(
+        self, result_name: str | None = None, use_points: bool = False, **kwargs: Any
+    ) -> None:
+        """
+        Parameters
+        ----------
+        result_name
+            Final histogram result key; ``None`` uses the model name.
+        use_points
+            Read target fields from supplied or shared calculated points.
+            Otherwise, read farm samples directly.
+        kwargs
+            Point-result selection and common output constructor options.
+        """
+        # Farm and point roses retain only binning and source configuration.
+        super().__init__(**kwargs)
+        self._mdata_variables = None
+        self._fdata_variables = None
+        self.result_name = result_name or self.name
+        self.use_points = use_points
+
+    def get_result_key(self, result_name: str) -> str:
+        default = self.result_name if result_name == "result" else self.var(result_name)
+        return self._result_name_map.get(result_name, default)
 
     def get_initial_collected_results(
         self,
@@ -173,6 +199,12 @@ class RoseOutput(DatasetOutput):
             )
         if not self.use_points:
             self._fdata_variables = list(self._farm_variables())
+        else:
+            self.variables = list(self._farm_variables())
+            if not self.initialized or force:
+                self._point_models, self._point_parameters = (
+                    algo._collect_point_models()
+                )
         return super().initialize(algo, loaded_data, force, verbosity)
 
     def _contraction(self) -> str:
@@ -191,10 +223,14 @@ class RoseOutput(DatasetOutput):
         Returns
         -------
         variables
-            Unique speed, direction and weight names, plus the binned field when used.
+            Unique speed and direction names, plus weights and the binned
+            field when used by the contraction.
         """
-        fields = [self.ws_var, self.wd_var, FV.WEIGHT]
-        if self._contraction() != "frequency":
+        contraction = self._contraction()
+        fields = [self.ws_var, self.wd_var]
+        if contraction in ("frequency", "weights"):
+            fields.append(FV.WEIGHT)
+        if contraction != "frequency":
             fields.append(self.variable)
         return tuple(dict.fromkeys(fields))
 
@@ -207,7 +243,7 @@ class RoseOutput(DatasetOutput):
         model_results: Any,
         chunk_results: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
-        """Accumulate bin sums and denominators without returning state samples.
+        """Accumulate bin sums and denominators for one turbine or point.
 
         Parameters
         ----------
@@ -229,7 +265,6 @@ class RoseOutput(DatasetOutput):
         chunk_results
             Mapping with direction-by-speed bin sums and, for bin means,
             denominators. Only the selected turbine or point contributes.
-            Negative point indices retain bounded trailing histogram candidates.
 
         Raises
         ------
@@ -262,45 +297,28 @@ class RoseOutput(DatasetOutput):
             }
             results[self.var("data")] = self._histogram(samples)
             return results
-        if tdata is not None:
-            if self.point < 0:
-                labels = tdata[FC.TARGET]
-                start = max(0, len(labels) + self.point)
-                results[self.var("data")] = {
-                    "last_target": int(labels[-1]),
-                    "candidates": {
-                        int(labels[i]): self._histogram(
-                            self._samples(tdata, i, FC.TARGET)
-                        )
-                        for i in range(start, len(labels))
-                    },
-                }
-                return results
-            selected = self._point_sample(tdata)
-            if selected is not None:
-                results[self.var("data")] = self._histogram(selected)
-            return results
-        from ._point_calculation import point_blocks
 
-        points = self.get_calc_points_from_chunk(mdata)
-        if points is None or self._point_models is None:
-            raise ValueError(
-                f"{self.name}: Point rose requires initialized calculation points"
+        # Share point evaluation without returning the full point history.
+        tdata = self._get_point_data(algo, mdata, fdata, tdata)
+        index = tdata.target_index(self.point)
+        if index is not None:
+            results[self.var("data")] = self._histogram(
+                self._samples(tdata, index, FC.TARGET)
             )
-        parts = [
-            self._histogram(self._samples(block, 0, FC.TARGET))
-            for block in point_blocks(
-                algo,
-                mdata,
-                fdata,
-                points,
-                self._point_models,
-                self._point_parameters,
-                self._chunk_size_points,
-            )
-        ]
-        results[self.var("data")] = self._sum_histograms(parts)
         return results
+
+    def collect_results(
+        self,
+        algo: Algorithm,
+        n_chunks_states: int,
+        n_chunks_targets: int,
+        new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
+        collected_results: Dict[str, Any],
+    ) -> None:
+        """Collect only this rose's private bin accumulators."""
+        key = self.var("data")
+        if key in new_chunk_results:
+            collected_results.setdefault(key, {}).update(new_chunk_results.pop(key))
 
     def _samples(
         self, data: FData | TData, index: int, dimension: str
@@ -346,26 +364,6 @@ class RoseOutput(DatasetOutput):
                 )
         return samples
 
-    def _point_sample(self, tdata: TData) -> dict[str, np.ndarray] | None:
-        """Select the configured global point from its containing target tile.
-
-        Parameters
-        ----------
-        tdata
-            Supplied target fields with global ``FC.TARGET`` labels.
-
-        Returns
-        -------
-        samples
-            Selected scalar state fields, or ``None`` when the point is outside this tile.
-        """
-        labels = tdata[FC.TARGET]
-        matches = np.flatnonzero(labels == self.point)
-        if not len(matches):
-            return None
-        index = int(matches[0])
-        return self._samples(tdata, index, FC.TARGET)
-
     def _edges(self) -> tuple[np.ndarray, np.ndarray]:
         """Construct centered direction sectors and configured speed-bin edges.
 
@@ -378,9 +376,12 @@ class RoseOutput(DatasetOutput):
         """
         delta = 360 / self.wd_sectors
         speeds = tuple(self.ws_bins)
-        if self._contraction() == "frequency" and self.add_inf:
+        if self._contraction() == "frequency" and self.add_inf and speeds[-1] != np.inf:
             speeds += (np.inf,)
-        return np.arange(-delta / 2, 360, delta), np.asarray(speeds)
+        return (
+            np.linspace(-delta / 2, 360 - delta / 2, self.wd_sectors + 1),
+            np.asarray(speeds),
+        )
 
     def _histogram(self, samples: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Accumulate additive bin numerators and global-mean denominators.
@@ -393,31 +394,48 @@ class RoseOutput(DatasetOutput):
         Returns
         -------
         histogram
-            Direction-by-speed ``sum`` and optional ``weight`` arrays.
+            Direction-by-speed sums and optional ``weight`` arrays.
             No states are retained and no chunk-local normalization is performed.
         """
         direction, speed = self._edges()
-        wd = samples[self.wd_var].copy()
-        wd[wd >= 360 - 180 / self.wd_sectors] -= 360
+        wd = np.full(samples[self.wd_var].shape, np.nan)
+        np.remainder(
+            samples[self.wd_var] - direction[0],
+            360,
+            out=wd,
+            where=np.isfinite(samples[self.wd_var]),
+        )
+        wd += direction[0]
         ws = samples[self.ws_var]
         contraction = self._contraction()
-        weights = samples[FV.WEIGHT]
         if contraction == "frequency":
             return {
                 "sum": np.histogram2d(
-                    wd, ws, (direction, speed), weights=100 * weights
+                    wd, ws, (direction, speed), weights=100 * samples[FV.WEIGHT]
                 )[0]
             }
         variable = samples[self.variable]
-        factor = weights if contraction == "weights" else np.ones_like(weights)
-        result = {
-            "sum": np.histogram2d(
-                wd, ws, (direction, speed), weights=variable * factor
-            )[0]
-        }
+        weighted = contraction == "weights"
+        weights = samples[FV.WEIGHT] if weighted else None
+        directional_mean = contraction != "sum_no_weights" and (
+            self.variable == self.wd_var
+            or FV.amb2var.get(self.variable, self.variable) in _DIRECTIONS
+        )
+        if directional_mean:
+            radians = np.deg2rad(variable)
+            components = {"sin": np.sin(radians), "cos": np.cos(radians)}
+        else:
+            components = {"sum": variable}
+        result = {}
+        for key, values in components.items():
+            if weights is not None:
+                weighted_values = np.zeros_like(values, dtype=float)
+                np.multiply(values, weights, out=weighted_values, where=weights != 0)
+                values = weighted_values
+            result[key] = np.histogram2d(wd, ws, (direction, speed), weights=values)[0]
         if contraction != "sum_no_weights":
             result["weight"] = np.histogram2d(
-                wd, ws, (direction, speed), weights=factor
+                wd, ws, (direction, speed), weights=weights
             )[0]
         return result
 
@@ -444,6 +462,27 @@ class RoseOutput(DatasetOutput):
         if not parts:
             raise ValueError(f"{self.name}: No selected rose data")
         return {key: np.sum([part[key] for part in parts], axis=0) for key in parts[0]}
+
+    def process(
+        self, algo: Algorithm, data: Dataset, collected_results: Dict[str, Any]
+    ) -> Any:
+        """Return the assembled histogram unless a concrete rose renders it.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        data
+            Globally assembled histogram dataset.
+        collected_results
+            Run-local output buffers.
+
+        Returns
+        -------
+        result
+            Histogram dataset.
+        """
+        return data
 
     def finalize_results(
         self,
@@ -479,29 +518,33 @@ class RoseOutput(DatasetOutput):
         from xarray import Dataset
 
         chunks = collected_results.pop(self.var("data"), {})
-        if self.use_points and self.point < 0 and chunks:
-            selected = max(c["last_target"] for c in chunks.values()) + 1 + self.point
-            chunks = {
-                key: chunk["candidates"][selected]
-                for key, chunk in chunks.items()
-                if selected in chunk["candidates"]
-            }
         if {s for s, _ in chunks} != set(range(n_chunks_states)):
             raise ValueError(f"{self.name}: Selected rose point/turbine is unavailable")
         total = self._sum_histograms([chunks[key] for key in sorted(chunks)])
         direction, speed = self._edges()
-        values = total["sum"]
         if "weight" in total:
             threshold = 1e-13 if self._contraction() == "weights" else 1
             denominator = np.where(total["weight"] < threshold, np.nan, total["weight"])
-            values = values / denominator
-        frequency = self._contraction() == "frequency"
-        data_vars: dict[str, Any] = {
-            "frequency" if frequency else self.variable: (
-                (self.wd_var, self.ws_var),
-                values,
+            values = (
+                _angle(total["sin"] / denominator, total["cos"] / denominator)
+                if "sin" in total
+                else total["sum"] / denominator
             )
-        }
+        else:
+            values = total["sum"]
+        frequency = self._contraction() == "frequency"
+        name = "frequency" if frequency else self.variable
+        wd_dim = (
+            f"bin_{self.wd_var}"
+            if not frequency and name == self.wd_var
+            else self.wd_var
+        )
+        ws_dim = (
+            f"bin_{self.ws_var}"
+            if not frequency and name == self.ws_var
+            else self.ws_var
+        )
+        data_vars: dict[str, Any] = {name: ((wd_dim, ws_dim), values)}
         if frequency:
             for variable, bins in ((self.wd_var, direction), (self.ws_var, speed)):
                 data_vars[f"bin_min_{variable}"] = (variable, bins[:-1])
@@ -509,12 +552,10 @@ class RoseOutput(DatasetOutput):
         data = Dataset(
             data_vars=data_vars,
             coords={
-                self.wd_var: np.arange(0, 360, 360 / self.wd_sectors)
-                if frequency
-                else 0.5 * (direction[:-1] + direction[1:]),
-                self.ws_var: 0.5 * (speed[:-1] + speed[1:]),
+                wd_dim: 0.5 * (direction[:-1] + direction[1:]),
+                ws_dim: 0.5 * (speed[:-1] + speed[1:]),
             },
-            attrs={f"{self.wd_var}_bounds": direction, f"{self.ws_var}_bounds": speed},
+            attrs={f"{wd_dim}_bounds": direction, f"{ws_dim}_bounds": speed},
         )
         power_unit = (
             _power_unit(algo)
@@ -522,6 +563,6 @@ class RoseOutput(DatasetOutput):
             and FV.amb2var.get(self.variable, self.variable) in (FV.P, FV.CAP, FV.MAX_P)
             else None
         )
-        _set_units(data, power_unit)
+        _set_units(data, power_unit, {self.wd_var: wd_dim, self.ws_var: ws_dim})
         result = self.process(algo, data, collected_results)
         return Dict({self.get_result_key("result"): result}, _name="output_results")

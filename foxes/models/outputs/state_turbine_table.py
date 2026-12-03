@@ -59,7 +59,7 @@ class StateTurbineTable(DatasetOutput):
             and common output options. Reductions run on workers before table
             formatting. Select input states through ``calc_outputs(states_sel=...)``
             before reducing their dimension. Without reductions, supplied farm
-            results are formatted directly on the parent without engine chunks.
+            results are selected on the parent before loading field values.
         """
         fields = [FV.P, FV.REWS] if variables is None else list(variables)
         if not fields or any(not isinstance(v, str) or not v for v in fields):
@@ -221,29 +221,73 @@ class StateTurbineTable(DatasetOutput):
                 algo, n_chunks_states, n_chunks_targets, collected_results
             )
 
-        # Reuse power conversion without copying or mutating borrowed arrays.
+        # Select the table while its data is still lazy; retain native turbine IDs.
         collected_results.pop(self.var("data"), None)
-        data = farm_data[[v for v in self.fields if v in farm_data]].copy(deep=False)
-        payload: _Results = {
-            "coords": {
-                FC.TURBINE: (
-                    farm_data.get_index(FC.TURBINE).to_numpy()
-                    if FC.TURBINE in farm_data.dims
-                    else np.arange(algo.n_turbines)
-                )
+        names = collected_results[self.var("name_map")]
+        turbine = names.get(FC.TURBINE, FC.TURBINE)
+        implicit = FC.TURBINE in farm_data.dims and FC.TURBINE not in farm_data.coords
+        index_name = self.var("turbine_index") if implicit else turbine
+        data = (
+            farm_data.assign_coords(
+                {index_name: (FC.TURBINE, np.arange(farm_data.sizes[FC.TURBINE]))}
+            )
+            if implicit
+            else farm_data
+        )
+        table = self._table(data, collected_results)
+        source_turbines = (
+            farm_data.get_index(FC.TURBINE).to_numpy()
+            if FC.TURBINE in farm_data.dims
+            else np.arange(algo.n_turbines)
+        )
+        selected_turbines = (
+            np.atleast_1d(table[index_name].to_numpy())
+            if index_name in table.coords
+            else source_turbines
+        )
+        source = data[list(self.fields)]
+        table = table.rename(
+            {
+                name: original
+                for original, name in names.items()
+                if (original in source.variables or original in source.dims)
+                and (name in table.variables or name in table.dims)
+            }
+        )
+        # A power field from which isel removed the turbine axis still uses
+        # the selected turbine's units. Originally turbine-free fields do not.
+        attrs = dict(table.attrs)
+        for has_turbine, indices in (
+            (True, selected_turbines),
+            (False, source_turbines),
+        ):
+            payload: _Results = {
+                "coords": {FC.TURBINE: indices},
+                "data_vars": {
+                    str(k): (tuple(str(d) for d in v.dims), v.to_numpy())
+                    for k, v in table.data_vars.items()
+                    if (FC.TURBINE in source[k].dims) == has_turbine
+                },
+                "attrs": attrs,
+            }
+            _normalize_farm_power(payload, algo, farm_data)
+            for variable, (dims, values) in payload["data_vars"].items():
+                table[variable] = (dims, values, dict(table[variable].attrs))
+        if implicit and index_name in table.coords:
+            if self._creates_figures() and not self.nofig:
+                collected_results[self.var("turbine_positions")] = selected_turbines
+            table = table.drop_vars(index_name)
+        table.attrs.update(attrs)
+        _set_units(table)
+        dict.update(
+            collected_results,
+            {
+                self.var("name_map"): names,
+                self.var("isel"): {},
+                self.var("sel"): {},
             },
-            "data_vars": {
-                str(k): (tuple(str(d) for d in v.dims), v.values)
-                for k, v in data.data_vars.items()
-            },
-            "attrs": dict(data.attrs),
-        }
-        _normalize_farm_power(payload, algo, farm_data)
-        for variable, (dims, values) in payload["data_vars"].items():
-            data[variable] = (dims, values, dict(data[variable].attrs))
-        data.attrs.update(payload["attrs"])
-        _set_units(data)
-        result = self.process(algo, data, collected_results)
+        )
+        result = self.process(algo, table, collected_results)
         return Dict({self.get_result_key("result"): result}, _name="output_results")
 
     def _table(self, data: Dataset, output_results: Dict[str, Any]) -> Dataset:

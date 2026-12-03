@@ -254,7 +254,7 @@ def test_empty_sequential_selection_still_uses_output_lifecycle(tmp_path, monkey
         assert output.running
         calls.append("finalize")
         result = finalize(*args)
-        assert args[-1] == {}
+        assert set(args[-1]) == {FC.POINT_RESULTS}
         return result
 
     monkeypatch.setattr(output, "collect_results", collect_results)

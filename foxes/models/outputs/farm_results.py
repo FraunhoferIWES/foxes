@@ -45,8 +45,7 @@ def _shared_farm_variables(results: Mapping[str, Any]) -> list[str]:
             dict.fromkeys(
                 variable
                 for interval in results["intervals"]
-                for variable in interval["data_vars"]
-                if not variable.startswith("__aggregation_")
+                for variable in interval["attrs"]["__aggregation_fields"]
             )
         )
     return results.get("attrs", {}).get("__aggregation_fields", [])
@@ -371,8 +370,9 @@ class FarmResultsOutput(Output):
 
     def _select_result_fields(self, payload: _Results) -> _Results:
         """Return this output's selected fields without mutating shared payloads."""
+        configured = super().fdata_variables
         variables = _requirements(
-            super().fdata_variables,
+            list(payload["data_vars"]) if configured is None else configured,
             None,
             False,
             self.ambient_vars,
@@ -566,8 +566,6 @@ class FarmResultsOutput(Output):
             payload = _combine_chunks(ordered)
         if self.aggregate_states:
             payload = self._file_payload(algo, payload)
-        elif super().fdata_variables is not None:
-            # Keep intermediate fields out of the public dataset.
-            payload = self._select_result_fields(payload)
+        payload = self._select_result_fields(payload)
         results[key] = _create_dataset(payload, *self._metadata(algo))
         return self._map_result_keys(results)

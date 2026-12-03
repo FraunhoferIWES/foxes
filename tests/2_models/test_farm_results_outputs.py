@@ -19,6 +19,7 @@ from foxes.models.outputs import (
     FarmResultsPeriodWriter,
     FarmResultsWriter,
 )
+from foxes.models.outputs._result_data import _create_dataset
 
 
 @pytest.fixture
@@ -104,6 +105,63 @@ def _run(output, algo, labels, chunk_sizes, batched=False):
     if batched:
         output.collect_results(algo, len(chunk_sizes), 1, pending, collected)
     return output.finalize_results(algo, len(chunk_sizes), 1, collected)
+
+
+@pytest.mark.parametrize("aggregate_states", [False, True])
+def test_count_writer_releases_written_slabs_before_finalization(
+    output_algo, tmp_path, aggregate_states
+):
+    output = FarmResultsCountWriter(
+        "farm",
+        2,
+        variables=[FV.P],
+        aggregate_states=aggregate_states,
+        out_dir=tmp_path,
+    )
+    labels = np.arange(5)
+    key = FC.MEAN_FARM_RESULTS if aggregate_states else FC.FARM_RESULTS
+    collected = output.get_initial_collected_results(output_algo)
+    pending = foxes.utils.Dict()
+    with foxes.Engine.new("numpy", verbosity=0):
+        for index, (start, stop) in enumerate([(0, 2), (2, 5)]):
+            payload = _chunk(output, output_algo, labels[start:stop], start, index, 2)
+            pending[key] = {(index, 0): payload[key]}
+            output.collect_results(output_algo, 2, 1, pending, collected)
+
+            assert key not in pending and key not in collected
+            assert collected[output.var("file_intervals")]["chunks"] == []
+            assert len(list(tmp_path.glob("*.nc"))) == (1, 3)[index]
+        assert output.finalize_results(output_algo, 2, 1, collected) == {}
+    assert not collected
+
+
+def test_period_writer_releases_closed_period_and_copies_remainder(
+    output_algo, tmp_path
+):
+    output = FarmResultsPeriodWriter("farm", period="day", out_dir=tmp_path)
+    labels = np.array(
+        ["2021-01-01", "2021-01-01T12", "2021-01-02", "2021-01-02T12"],
+        dtype="datetime64[h]",
+    )
+    collected = output.get_initial_collected_results(output_algo)
+    chunk = _chunk(output, output_algo, labels[:3], 0, 0, 2)[FC.FARM_RESULTS]
+    with foxes.Engine.new("numpy", verbosity=0):
+        pending = foxes.utils.Dict({FC.FARM_RESULTS: {(0, 0): chunk}})
+        output.collect_results(output_algo, 2, 1, pending, collected)
+
+        assert not pending
+        assert len(_read_files(tmp_path)) == 1
+        (remainder,) = collected[output.var("file_intervals")]["chunks"]
+        np.testing.assert_array_equal(remainder["coords"][FC.STATE], labels[2:3])
+        values = remainder["data_vars"][FV.P][1]
+        assert values.flags.owndata
+
+        pending[FC.FARM_RESULTS] = {
+            (1, 0): _chunk(output, output_algo, labels[3:], 3, 1, 2)[FC.FARM_RESULTS]
+        }
+        output.collect_results(output_algo, 2, 1, pending, collected)
+        assert output.finalize_results(output_algo, 2, 1, collected) == {}
+    assert [ds.sizes[FC.STATE] for ds in _read_files(tmp_path)] == [2, 2]
 
 
 def _read_files(directory):
@@ -327,6 +385,21 @@ def test_farm_results_weights_can_vary_between_turbines(output_algo, tmp_path):
     np.testing.assert_array_equal(weights, [[1, 1], [1, 1], [1, 2]])
 
 
+@pytest.mark.parametrize("uniform", [False, True])
+def test_farm_weight_compression_releases_parent_array(uniform):
+    weights = np.repeat(np.arange(1.0, 5.0)[:, None], 3, axis=1)
+    if not uniform:
+        weights[0, 1] = 0.5
+    payload = {
+        "data_vars": {FV.WEIGHT: ((FC.STATE, FC.TURBINE), weights)},
+        "coords": {},
+        "attrs": {},
+    }
+    result = _create_dataset(payload, None, None, None)[FV.WEIGHT]
+    np.testing.assert_array_equal(result, weights[:, 0] if uniform else weights)
+    assert np.shares_memory(result.to_numpy(), weights) is not uniform
+
+
 @pytest.mark.parametrize("chunk_sizes", [[9], [2, 3, 4], [1] * 9])
 @pytest.mark.parametrize("batched", [False, True])
 def test_count_writer_enforces_limit_on_every_file(
@@ -542,6 +615,13 @@ def test_chunk_writer_preserves_shared_results_and_file_options(output_algo, tmp
     assert all(ds.attrs["n_chunks_states"] == 2 for ds in datasets)
     assert all(FV.AMB_P in ds and FV.P not in ds for ds in datasets)
     assert FV.P in results[FC.FARM_RESULTS]
+
+
+def test_standalone_farm_chunk_writer_returns_no_science(output_algo, tmp_path):
+    writer = FarmResultsChunkWriter("chunk", variables=[FV.P], out_dir=tmp_path)
+    assert not _chunk(writer, output_algo, [0, 1], 0, 0, 1)
+    (written,) = _read_files(tmp_path)
+    np.testing.assert_array_equal(written[FV.P], [[0, 1], [2, 3]])
 
 
 def test_output_lists_do_not_share_mutable_defaults(tmp_path):
@@ -797,6 +877,74 @@ def test_farm_metadata_lists_preserve_unassigned_memberships():
     )
     assert farm.wind_farm_list == [None, "north"]
     assert farm.cluster_list == [None, "A"]
+
+
+@pytest.mark.parametrize("aggregate_states", [False, True])
+@pytest.mark.parametrize("kind", ["count", "period"])
+def test_buffered_writers_reject_duplicate_paths(
+    output_algo, tmp_path, aggregate_states, kind
+):
+    if kind == "count":
+        writer = FarmResultsCountWriter
+        options = {"n_states_per_file": 2}
+        labels = np.arange(2)
+    else:
+        writer = FarmResultsPeriodWriter
+        options = {"period": "day"}
+        labels = pd.date_range("2026-01-01", periods=2, freq="h")
+    directory = tmp_path / "data"
+    directory.mkdir()
+    outputs = [
+        writer(
+            "same",
+            variables=[field],
+            aggregate_states=aggregate_states,
+            out_dir=directory,
+            **options,
+        )
+        for field in (FV.P, FV.AMB_P)
+    ]
+    outputs[1].out_fname_fun = lambda name: Path("..") / directory.name / name
+    with foxes.Engine.new("numpy", verbosity=0):
+        with pytest.raises(ValueError, match="Duplicate output destination"):
+            _run(OutputList(outputs=outputs), output_algo, labels, [2])
+        (first,) = _read_files(directory)
+        assert FV.P in first and FV.AMB_P not in first
+
+        # A separate run may deliberately reuse the same filename.
+        _run(outputs[1], output_algo, labels, [2])
+    (second,) = _read_files(directory)
+    assert FV.AMB_P in second and FV.P not in second
+
+
+@pytest.mark.parametrize("aggregate_states", [False, True])
+@pytest.mark.parametrize("aggregate_turbines", [None, "all"])
+def test_unrestricted_farm_filters_exclude_sibling_fields(
+    output_algo, tmp_path, aggregate_states, aggregate_turbines
+):
+    options = dict(
+        aggregate_states=aggregate_states, aggregate_turbines=aggregate_turbines
+    )
+    collector = FarmResultsOutput(ambient_vars=False, **options)
+    writer = FarmResultsCountWriter(
+        "filtered", 2, ambient_vars=False, out_dir=tmp_path, **options
+    )
+    sibling = FarmResultsOutput(
+        variables=[FV.AMB_P],
+        result_name_map={collector._results_key: "ambient"},
+        **options,
+    )
+    with foxes.Engine.new("numpy", verbosity=0):
+        results = _run(
+            OutputList(outputs=[collector, writer, sibling]),
+            output_algo,
+            np.arange(3),
+            [1, 2],
+        )
+    assert FV.AMB_P in results["ambient"]
+    assert FV.P in results[collector._results_key]
+    assert FV.AMB_P not in results[collector._results_key]
+    assert all(FV.P in ds and FV.AMB_P not in ds for ds in _read_files(tmp_path))
 
 
 def test_multiple_buffered_writers_have_independent_results(output_algo, tmp_path):

@@ -12,8 +12,9 @@ import foxes.constants as FC
 import foxes.variables as FV
 from foxes.utils import Dict
 
-from .state_turbine_table import StateTurbineTable
+from ._get_fig import _close_new_figures_on_error
 from ._variable_info import get_data_info
+from .state_turbine_table import StateTurbineTable
 
 if TYPE_CHECKING:
     from foxes.core import Algorithm
@@ -52,7 +53,10 @@ class TurbineTypeCurves(StateTurbineTable):
             Render curves instead of returning the selected dataset.
         plot_pars
             ``axs``, ``figsize``, ``titles``, ``x_label``, ``y_labels`` and
-            remaining ``Axes.plot`` options. Each selected turbine is one curve.
+            remaining ``Axes.plot`` options. Each selected turbine position
+            produces one curve labeled with its farm turbine name, even if
+            the supplied table has no turbine coordinate. A scalar state
+            selection plots one sample.
         to_file
             Optional figure filename, skipped in numerical/``nofig`` mode.
         kwargs
@@ -188,48 +192,63 @@ class TurbineTypeCurves(StateTurbineTable):
         """
         plot_pars = output_results.pop(self.var("plot_pars"))
         write_pars = output_results.pop(self.var("write_pars"))
+        turbine_positions = output_results.pop(self.var("turbine_positions"), None)
         table = self._table(data, output_results)
         if not self.plot or self.nofig:
             return table
         options = dict(plot_pars)
         axes = options.pop("axs", None)
         size = options.pop("figsize", (5 * len(self.curve_variables), 4))
-        if axes is None:
-            _, axes = plt.subplots(1, len(self.curve_variables), figsize=size)
-        axes = np.atleast_1d(axes).reshape(-1)
-        if len(axes) != len(self.curve_variables):
-            raise ValueError(f"{self.name}: One axis is required for each curve field")
         titles = options.pop("titles", {})
         labels = options.pop("y_labels", {})
         xlabel = options.pop("x_label", "Wind speed [m/s]")
-        for ax, variable in zip(axes, self.curve_variables):
-            for index, turbine in enumerate(table[FC.TURBINE].to_numpy()):
-                curve = table.sel({FC.TURBINE: turbine})
-                order = np.argsort(curve[self.ws_var].to_numpy(), kind="stable")
-                ax.plot(
-                    curve[self.ws_var].to_numpy()[order],
-                    curve[variable].to_numpy()[order],
-                    label=algo.farm.turbine_names[int(turbine)],
-                    linestyle=options.get(
-                        "linestyle", ("-", "--", "-.", ":")[index % 4]
-                    ),
-                    **{
-                        key: value
-                        for key, value in options.items()
-                        if key != "linestyle"
-                    },
+        with _close_new_figures_on_error():
+            if axes is None:
+                _, axes = plt.subplots(1, len(self.curve_variables), figsize=size)
+            axes = np.atleast_1d(axes).reshape(-1)
+            if len(axes) != len(self.curve_variables):
+                raise ValueError(
+                    f"{self.name}: One axis is required for each curve field"
                 )
-            ax.set(
-                title=titles.get(variable, variable),
-                xlabel=xlabel,
-                ylabel=labels.get(
-                    variable,
-                    get_data_info(variable, table[variable].attrs.get("units"))[1],
-                ),
+            turbines = (
+                np.atleast_1d(table[FC.TURBINE].to_numpy())
+                if turbine_positions is None
+                else turbine_positions
             )
-            ax.grid(axis="y")
-            ax.legend()
-        if self.to_file is not None:
-            axes[0].figure.savefig(self.get_fpath(self.to_file), **write_pars)
-        self._show_figures()
+            for ax, variable in zip(axes, self.curve_variables):
+                for index, turbine in enumerate(turbines):
+                    curve = (
+                        table.isel({FC.TURBINE: index})
+                        if FC.TURBINE in table.dims
+                        else table
+                    )
+                    speed = np.atleast_1d(curve[self.ws_var].to_numpy())
+                    values = np.atleast_1d(curve[variable].to_numpy())
+                    order = np.argsort(speed, kind="stable")
+                    ax.plot(
+                        speed[order],
+                        values[order],
+                        label=algo.farm.turbine_names[int(turbine)],
+                        linestyle=options.get(
+                            "linestyle", ("-", "--", "-.", ":")[index % 4]
+                        ),
+                        **{
+                            key: value
+                            for key, value in options.items()
+                            if key != "linestyle"
+                        },
+                    )
+                ax.set(
+                    title=titles.get(variable, variable),
+                    xlabel=xlabel,
+                    ylabel=labels.get(
+                        variable,
+                        get_data_info(variable, table[variable].attrs.get("units"))[1],
+                    ),
+                )
+                ax.grid(axis="y")
+                ax.legend()
+            if self.to_file is not None:
+                axes[0].figure.savefig(self.get_fpath(self.to_file), **write_pars)
+            self._show_figures()
         return axes

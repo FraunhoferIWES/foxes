@@ -54,8 +54,8 @@ def _slice_coordinates(
     Parameters
     ----------
     positions
-        x, y, z coordinates: exactly two NumPy vectors and one scalar object
-        exposing ``to_numpy()`` for the fixed coordinate.
+        x, y, z coordinates: exactly two vectors and one scalar for the fixed
+        coordinate.
     point_results
         Read-only dataset supplying state labels.
     state_mean
@@ -73,10 +73,13 @@ def _slice_coordinates(
         Varying-axis names in reversed order.
     """
     names = ["x", "y", "z"]
-    varying = [i for i, pos in enumerate(positions) if isinstance(pos, np.ndarray)]
-    fixed = [i for i in range(3) if i not in varying][0]
+    arrays = [np.asarray(pos) for pos in positions]
+    if sorted(pos.ndim for pos in arrays) != [0, 1, 1]:
+        raise ValueError("A slice requires two coordinate vectors and one scalar")
+    varying = [i for i, pos in enumerate(arrays) if pos.ndim == 1]
+    fixed = next(i for i, pos in enumerate(arrays) if pos.ndim == 0)
     coordinates = {}
-    attributes = {names[fixed]: positions[fixed].to_numpy()}
+    attributes = {names[fixed]: arrays[fixed].item()}
     if (
         FC.STATE in point_results.coords
         and isinstance(state_mean, bool)
@@ -86,11 +89,11 @@ def _slice_coordinates(
             coordinates[FC.STATE] = point_results[FC.STATE].to_numpy()
         else:
             attributes[FC.STATE] = str(point_results[FC.STATE][0].to_numpy())
-    coordinates.update({names[i]: positions[i] for i in reversed(varying)})
+    coordinates.update({names[i]: arrays[i] for i in reversed(varying)})
     return (
         coordinates,
         attributes,
-        [len(positions[i]) for i in varying],
+        [len(arrays[i]) for i in varying],
         list(reversed([names[i] for i in varying])),
     )
 
@@ -110,8 +113,8 @@ def data2xr(
     Parameters
     ----------
     x_pos
-        x coordinates in metres: a vector for a varying axis or a scalar
-        object exposing ``to_numpy()`` for the fixed axis.
+        x coordinates in metres: a one-dimensional array for a varying axis
+        or a scalar for the fixed axis, as returned by the grid builders.
     y_pos
         y coordinates in metres, using the same vector-or-scalar convention.
     z_pos
@@ -135,6 +138,11 @@ def data2xr(
         New dataset with reversed varying-axis order and a fixed-axis
         attribute. Unreduced fields lead with ``FC.STATE``; a sole state label
         is also stored as an attribute. Data may share input storage.
+
+    Raises
+    ------
+    ValueError
+        If the coordinates do not describe exactly one plane.
     """
     variables = list(point_results.data_vars) if vars is None else vars
     fields = _slice_fields(point_results, variables, state_mean)

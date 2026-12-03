@@ -12,7 +12,7 @@ import foxes.variables as FV
 from foxes.core import Output
 from foxes.utils import Dict, write_nc
 
-from ._aggregation import _merge_statistics, _point_spatial_statistics
+from ._aggregation import _merge_statistics
 from ._result_data import _Results, _combine_chunks
 from ._result_writers import _ResultsCountWriter, _ResultsPeriodWriter
 from ._units import _set_units
@@ -36,10 +36,10 @@ def _point_data_to_nc(
 class PointResultsWriter(PointResultsOutput):
     """Selected point results written to one NetCDF file.
 
-    The writer assembles the same dataset as ``PointResultsOutput`` and writes it
-    during parent-side finalization. Unaggregated results retain every target
-    point. Its output-private collection key keeps its chunks independent from
-    point collectors, and file-writing errors propagate to the caller.
+    The writer uses the collector's field selection and aggregation and writes
+    during parent-side finalization. Files retain the target-point axis rather
+    than selecting its first position. It shares the aggregation-specific
+    intermediate key with other point outputs and returns no dataset.
     """
 
     def __init__(
@@ -65,11 +65,6 @@ class PointResultsWriter(PointResultsOutput):
         self.file_name = file_name
         self.write_nc_pars = {} if write_nc_pars is None else dict(write_nc_pars)
         super().__init__(**kwargs)
-
-    @property
-    def _collection_key(self) -> str:
-        """Keep this writer's chunks separate from point collectors."""
-        return self.var(FC.POINT_RESULTS)
 
     def get_initial_collected_results(
         self,
@@ -165,7 +160,7 @@ class PointResultsWriter(PointResultsOutput):
         n_chunks_targets: int,
         collected_results: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Write the assembled point dataset and consume this writer's results.
+        """Write selected point fields without consuming shared point chunks.
 
         Parameters
         ----------
@@ -176,25 +171,28 @@ class PointResultsWriter(PointResultsOutput):
         n_chunks_targets
             Total target chunks assembled by the inherited collector.
         collected_results
-            Run-local results. This writer removes its private options and
-            dataset while leaving other outputs unchanged.
+            Run-local results. This writer removes only its private write options.
 
         Returns
         -------
         output_results
-            Results from other outputs; this writer returns no dataset.
+            An empty mapping; this writer returns no dataset.
         """
-        # Assemble the selected result and write it once on the parent.
-        results = super().finalize_results(
-            algo, n_chunks_states, n_chunks_targets, collected_results
+        # Borrow the collector's chunks without consuming another output's fields.
+        data = self._create_dataset(
+            collected_results[self._results_key],
+            n_chunks_states,
+            n_chunks_targets,
+            public=False,
         )
         options = {
             "verbosity": algo.verbosity,
             **collected_results.pop(self.var("write_nc_pars")),
         }
-        data = results.pop(self._public_key)
         write_nc(ds=data, fpath=self.get_fpath(self.file_name), **options)
-        return results
+        return Output.finalize_results(
+            self, algo, n_chunks_states, n_chunks_targets, collected_results
+        )
 
 
 class PointResultsCountWriter(PointResultsOutput):
@@ -202,6 +200,10 @@ class PointResultsCountWriter(PointResultsOutput):
 
     Unaggregated files retain ``(state, target, target_point)`` coordinates and fields,
     including every target point rather than selecting target point zero.
+    Complete files are submitted once their last state's target tiles have
+    arrived and finished before the calculation returns.
+    A second count or calendar write to the same resolved path in one run
+    raises ``ValueError`` before it can overwrite the first file.
 
     Configure count-limited point files.
 
@@ -210,8 +212,6 @@ class PointResultsCountWriter(PointResultsOutput):
     ValueError
         If the state limit is not a positive integer.
     """
-
-    _RESULTS = FC.POINT_RESULTS
 
     def __init__(
         self,
@@ -238,18 +238,12 @@ class PointResultsCountWriter(PointResultsOutput):
         self.write_nc_pars = {} if write_nc_pars is None else dict(write_nc_pars)
         super().__init__(**kwargs)
         self._count_writer = self._make_count_writer(base_name, n_states_per_file)
-        self._tiles_key = self.var("point_tiles")
 
     def _make_count_writer(
         self, base_name: str | Path, n_states_per_file: int
     ) -> _ResultsCountWriter:
         """Create the count-interval policy used by this output."""
         return _ResultsCountWriter(self, base_name, n_states_per_file)
-
-    @property
-    def _result_key(self) -> str:
-        """Return the private point payload key."""
-        return self.var(self._RESULTS)
 
     def get_initial_collected_results(
         self,
@@ -331,171 +325,6 @@ class PointResultsCountWriter(PointResultsOutput):
         super().unset_running(algo, data_stash, sel, verbosity)
         self._count_writer.unset_running(data_stash)
 
-    def calculate(  # type: ignore[override]
-        self,
-        algo: Algorithm,
-        mdata: MData,
-        fdata: FData,
-        tdata: TData | None,
-        model_results: Any,
-        chunk_results: Dict[str, Any] | None = None,
-    ) -> Dict[str, Any]:
-        """Collect an independent payload from the engine's target-data chunk.
-
-        Parameters
-        ----------
-        algo
-            Executing algorithm.
-        mdata
-            Engine state and target chunk metadata.
-        fdata
-            Farm fields, unused by this point writer.
-        tdata
-            Required target data, read without mutation.
-        model_results
-            Calculated point fields.
-        chunk_results
-            Shared output mapping or ``None``.
-
-        Returns
-        -------
-        chunk_results
-            Shared results with this writer's private point payload.
-
-        Raises
-        ------
-        ValueError
-            If target data is missing.
-        """
-        if tdata is None:
-            raise ValueError(f"{self.name}: Point output requires target data")
-        results = Output.calculate(
-            self, algo, mdata, fdata, tdata, model_results, chunk_results
-        )
-        raw = self._collect_chunk(mdata, tdata, model_results)
-        if self.aggregate_points or self.aggregate_states:
-            payload = self._as_result_data({(0, 0): raw}, 1, 1)
-            payload["attrs"]["base_name"] = str(self.base_name)
-            results[self._result_key] = (
-                self._count_writer._state_intervals(mdata, payload)
-                if self.aggregate_states
-                else _point_spatial_statistics(payload)
-            )
-        else:
-            results[self._result_key] = raw
-        return results
-
-    def _join_target_blocks(
-        self, blocks: list[Any]
-    ) -> _Results | dict[str, list[_Results]]:
-        """Assemble a complete point slab without losing interval statistics."""
-        if self.aggregate_states:
-            return dict(
-                intervals=[
-                    _combine_chunks(
-                        [block["intervals"][i] for block in blocks], FC.TARGET
-                    )
-                    for i in range(len(blocks[0]["intervals"]))
-                ]
-            )
-        if self.aggregate_points:
-            return _merge_statistics(blocks)
-        payload = self._as_result_data(
-            {(0, target): block for target, block in enumerate(blocks)},
-            1,
-            len(blocks),
-        )
-        payload["attrs"]["base_name"] = str(self.base_name)
-        return payload
-
-    def collect_results(
-        self,
-        algo: Algorithm,
-        n_chunks_states: int,
-        n_chunks_targets: int,
-        new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        collected_results: Dict[str, Any],
-    ) -> None:
-        """Join complete target slabs before applying the shared interval policy.
-
-        Parameters
-        ----------
-        algo
-            Executing algorithm.
-        n_chunks_states
-            Total engine state chunks.
-        n_chunks_targets
-            Total engine target chunks per state slab.
-        new_chunk_results
-            Pending engine chunks under this writer's private key.
-        collected_results
-            Run-local target tiles, interval buffers and write futures.
-
-        Raises
-        ------
-        ValueError
-            If a target chunk is duplicated or its indices are invalid.
-        """
-        tiles = collected_results.setdefault(self._tiles_key, {})
-        state = collected_results.get(self._result_key, {}).get("next_chunk", 0)
-        for key, payload in new_chunk_results.pop(self._result_key, {}).items():
-            if (
-                key in tiles
-                or not state <= key[0] < n_chunks_states
-                or not 0 <= key[1] < n_chunks_targets
-            ):
-                raise ValueError(f"{self.name}: Unexpected point chunk {key}")
-            tiles[key] = payload
-
-        # File intervals span complete point slabs, never a partial target tile.
-        slabs: Dict[tuple[int, int], Any] = Dict()
-        while state < n_chunks_states and all(
-            (state, target) in tiles for target in range(n_chunks_targets)
-        ):
-            blocks = [tiles.pop((state, target)) for target in range(n_chunks_targets)]
-            slabs[(state, 0)] = self._join_target_blocks(blocks)
-            state += 1
-        self._count_writer.collect_results(
-            algo,
-            n_chunks_states,
-            n_chunks_targets,
-            Dict({self._result_key: slabs}),
-            collected_results,
-        )
-
-    def finalize_results(
-        self,
-        algo: Algorithm,
-        n_chunks_states: int,
-        n_chunks_targets: int,
-        collected_results: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """Reject incomplete target slabs, then await writes and remove buffers.
-
-        Parameters
-        ----------
-        algo
-            Executing algorithm.
-        n_chunks_states
-            Expected engine state chunks.
-        n_chunks_targets
-            Expected engine target chunks.
-        collected_results
-            Shared results, retaining only unrelated outputs after success.
-
-        Raises
-        ------
-        ValueError
-            If any target slab or state chunk is incomplete.
-        """
-        if collected_results.pop(self._tiles_key, {}):
-            collected_results.pop(self.var("write_nc_pars"))
-            raise ValueError(f"{self.name}: Missing point result chunks")
-        self._count_writer.finalize_results(n_chunks_states, collected_results)
-        return Output.finalize_results(
-            self, algo, n_chunks_states, n_chunks_targets, collected_results
-        )
-
     def _submit_file(
         self,
         engine: Engine,
@@ -505,11 +334,196 @@ class PointResultsCountWriter(PointResultsOutput):
         write_nc_pars: dict[str, Any],
     ) -> Any:
         payload = self._file_payload(payload)
+        payload = self._select_result_fields(payload)
         return engine.submit(
             _point_data_to_nc,
             fpath,
             payload,
             {"verbosity": algo.verbosity, **write_nc_pars},
+        )
+
+    def calculate(  # type: ignore[override]
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        tdata: TData | None,
+        model_results: Any,
+        chunk_results: Dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
+        """Extend shared point data with the fields needed by this file policy.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        mdata
+            State labels, offsets and engine chunk indices.
+        fdata
+            Farm inputs used only when point calculation is required.
+        tdata
+            Supplied target data, or ``None`` to reuse or evaluate configured points.
+        model_results
+            Point model returns when targets are supplied.
+        chunk_results
+            Shared chunk-result mapping, or ``None`` to create it.
+
+        Returns
+        -------
+        chunk_results
+            Shared point data extended with this writer's fields. Standalone
+            means retain file-interval statistics; mixed consumers share the
+            state histories needed for their independent reductions.
+        """
+        results = Output.calculate(
+            self, algo, mdata, fdata, tdata, model_results, chunk_results
+        )
+        if tdata is None:
+            model_results = {}
+        targets = self._get_point_data(algo, mdata, fdata, tdata)
+        existing = results.get(self._results_key)
+        payload = self._collect_chunk(
+            mdata,
+            targets,
+            model_results,
+            existing,
+            reduce_states=False,
+        )
+        if self.aggregate_states and existing is None:
+            payload = self._count_writer._state_intervals(
+                self._as_result_data({(0, 0): payload}, 1, 1),
+                mdata.states_i0(counter=True),
+            )
+        results[self._results_key] = payload
+        return results
+
+    def collect_results(
+        self,
+        algo: Algorithm,
+        n_chunks_states: int,
+        n_chunks_targets: int,
+        new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
+        collected_results: Dict[str, Any],
+    ) -> None:
+        """Submit ready file intervals once their state chunks have all targets.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm supplying the default write verbosity.
+        n_chunks_states
+            Total state chunks; the last chunk closes any unfinished interval.
+        n_chunks_targets
+            Number of target tiles required for each state chunk.
+        new_chunk_results
+            Pending results; this writer removes its point result key.
+        collected_results
+            Run-local tile and interval buffers and outstanding file jobs.
+
+        Raises
+        ------
+        ValueError
+            If a target tile has an invalid index or is out of order.
+        """
+        additions = new_chunk_results.pop(self._results_key, None)
+        if additions is None:
+            return
+        slab = collected_results.setdefault(
+            self.var("file_tiles"), dict(state=0, tiles=[])
+        )
+        tiles = slab["tiles"]
+        for index, tile in additions.items():
+            if index != (slab["state"], len(tiles)) or index[0] >= n_chunks_states:
+                raise ValueError(f"{self.name}: Unexpected point chunk {index}")
+            tiles.append(tile)
+            if len(tiles) == n_chunks_targets:
+                payload = self._file_slab(
+                    tiles, self._count_writer.state_offset(collected_results)
+                )
+                self._count_writer.collect_states(
+                    algo, n_chunks_states, slab["state"], payload, collected_results
+                )
+                slab["state"] += 1
+                tiles.clear()
+
+    def _file_slab(
+        self, tiles: list[Any], offset: int
+    ) -> _Results | dict[str, list[_Results]]:
+        """Assemble a state chunk's target tiles with this writer's selected fields."""
+        if self.aggregate_states:
+            # A sibling may need histories for only some of these tiles.
+            intervals = [
+                tile["intervals"]
+                if "intervals" in tile
+                else self._count_writer._state_intervals(
+                    self._as_result_data(
+                        {(0, 0): self._select_chunk_fields(tile)}, 1, 1
+                    ),
+                    offset,
+                )["intervals"]
+                for tile in tiles
+            ]
+            return dict(
+                intervals=[
+                    _combine_chunks(
+                        [self._select_statistic_fields(tile) for tile in interval],
+                        FC.TARGET,
+                    )
+                    for interval in zip(*intervals, strict=True)
+                ]
+            )
+        if self.aggregate_points:
+            payload = _merge_statistics(
+                [self._select_statistic_fields(tile) for tile in tiles]
+            )
+        else:
+            payload = self._as_result_data(
+                {
+                    (0, i): self._select_chunk_fields(tile)
+                    for i, tile in enumerate(tiles)
+                },
+                1,
+                len(tiles),
+            )
+        payload["attrs"]["base_name"] = str(self.base_name)
+        return payload
+
+    def finalize_results(
+        self,
+        algo: Algorithm,
+        n_chunks_states: int,
+        n_chunks_targets: int,
+        collected_results: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Finish file jobs without consuming sibling results.
+
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        n_chunks_states
+            Total engine state chunks.
+        n_chunks_targets
+            Total target tiles per state chunk.
+        collected_results
+            Run-local writer buffers and outstanding file jobs.
+
+        Returns
+        -------
+        output_results
+            An empty mapping; files are the only final results.
+
+        Raises
+        ------
+        ValueError
+            If a required state/target tile is missing.
+        """
+        slab = collected_results.pop(self.var("file_tiles"), None)
+        if n_chunks_states and (slab is None or slab["state"] != n_chunks_states):
+            raise ValueError(f"{self.name}: Missing point result chunks")
+        self._count_writer.finalize_results(n_chunks_states, collected_results)
+        return Output.finalize_results(
+            self, algo, n_chunks_states, n_chunks_targets, collected_results
         )
 
 
@@ -584,14 +598,15 @@ class PointResultsChunkWriter(PointResultsOutput):
         -----
         Worker write exceptions propagate directly.
         """
-        if tdata is None:
-            raise ValueError(f"{self.name}: Point output requires target data")
+        # Keep worker-written arrays out of the parent transport.
+        results = super().calculate(algo, mdata, fdata, tdata, model_results)
         if mdata.chunki_states is None or mdata.chunki_points is None:
             raise ValueError(f"{self.name}: Missing state or target chunk index")
-        payload = self._as_result_data(
-            {(0, 0): self._collect_chunk(mdata, tdata, model_results)}, 1, 1
-        )
+        payload = results[self._results_key]
+        if "values" in payload:
+            payload = self._as_result_data({(0, 0): payload}, 1, 1)
         payload = self._file_payload(payload)
+        payload = self._select_result_fields(payload)
         payload["attrs"].update(
             base_name=str(self.base_name),
             chunki_states=mdata.chunki_states,
@@ -605,9 +620,7 @@ class PointResultsChunkWriter(PointResultsOutput):
         _point_data_to_nc(
             path, payload, {"verbosity": algo.verbosity, **self.write_nc_pars}
         )
-        return Output.calculate(
-            self, algo, mdata, fdata, tdata, model_results, chunk_results
-        )
+        return Dict() if chunk_results is None else chunk_results
 
     collect_results = Output.collect_results
     finalize_results = Output.finalize_results
@@ -618,7 +631,10 @@ class PointResultsPeriodWriter(PointResultsCountWriter):
 
     Each file contains every target tile for its states, preserving all target
     points and state-dependent geometry. Chronology and filenames follow the
-    same calendar policy as farm-result writers.
+    same calendar policy as farm-result writers. A period is submitted when
+    a later period arrives or the run ends.
+    A second count or calendar write to the same resolved path in one run
+    raises ``ValueError`` before it can overwrite the first file.
     """
 
     def __init__(

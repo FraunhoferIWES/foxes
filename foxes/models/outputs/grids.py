@@ -61,7 +61,7 @@ def _select_states(
     states_sel: Any,
     states_isel: Any,
 ) -> Dataset:
-    """Select states by label, resolving a positional request when supplied.
+    """Select states directly by label or position.
 
     Parameters
     ----------
@@ -70,30 +70,25 @@ def _select_states(
     states_sel
         Labels accepted by xarray ``sel``, or ``None`` for no label selection.
     states_isel
-        Positions accepted by the state index, exclusive with ``states_sel``.
+        Positions accepted by xarray ``isel``, exclusive with ``states_sel``.
 
     Returns
     -------
     selected
         Selected dataset, potentially sharing input storage; the original
-        object is returned if no selection is requested.
+        object is returned if no selection is requested. Scalar positional
+        selections retain a length-one state axis for vertical grids.
 
     Raises
     ------
     ValueError
-        If both selections are supplied, or positional selection cannot be
-        converted to labels because state labels are duplicated.
+        If both selections are supplied.
     """
     if states_sel is not None and states_isel is not None:
         raise ValueError("Choose either 'states_sel' or 'states_isel', not both")
     if states_isel is not None:
-        state_index = farm_results.get_index(FC.STATE)
-        if not state_index.is_unique:
-            raise ValueError(
-                "Cannot convert 'states_isel' to labels because the state "
-                "coordinate contains duplicates"
-            )
-        states_sel = state_index[states_isel].tolist()
+        selected = farm_results.isel({FC.STATE: states_isel})
+        return selected if FC.STATE in selected.dims else selected.expand_dims(FC.STATE)
     return (
         farm_results.sel({FC.STATE: states_sel})
         if states_sel is not None
@@ -206,8 +201,8 @@ def get_grid_xy(
     Raises
     ------
     ValueError
-        If both or neither grid-size options are given, both state selections
-        are given, or positional state selection encounters duplicate labels.
+        If both or neither grid-size options are given, or both state
+        selections are given.
 
     """
     farm_results = _select_states(farm_results, states_sel, states_isel)
@@ -314,8 +309,8 @@ def get_grid_xz(
     Raises
     ------
     ValueError
-        If both or neither grid-size options are given, both state selections
-        are given, or positional state selection encounters duplicate labels.
+        If both or neither grid-size options are given, or both state
+        selections are given.
 
     """
 
@@ -401,8 +396,8 @@ def get_grid_yz(
     Raises
     ------
     ValueError
-        If both or neither grid-size options are given, both state selections
-        are given, or positional state selection encounters duplicate labels.
+        If both or neither grid-size options are given, or both state
+        selections are given.
 
     """
 

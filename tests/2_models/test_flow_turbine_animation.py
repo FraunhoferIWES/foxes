@@ -126,13 +126,35 @@ def test_traces_and_grid_match_farm_order(
     np.testing.assert_allclose(payload["values"][FV.WS], expected[FV.WS][indices])
 
 
-def test_panel_artists_and_cleanup(tmp_path, monkeypatch, animation_algo):
+@pytest.mark.parametrize("blit", [False, True])
+def test_panel_artists_and_cleanup(tmp_path, monkeypatch, animation_algo, blit):
     # Inspect actual animation artists and propagate encoder failures.
-    from matplotlib.animation import ArtistAnimation
+    from matplotlib.animation import FuncAnimation
+    from foxes.models.outputs import Animator
+
+    animate = Animator.animate
+
+    def set_blit(self, **kwargs):
+        return animate(self, blit=blit, **kwargs)
 
     def inspect(animation, **kwargs):
         flow, trace, _ = animation._fig.axes
-        assert len(animation._framedata) == 4
+        assert list(animation.new_frame_seq()) == [0, 1, 2, 3]
+        lines = list(trace.lines)
+        assert len(lines) == 2
+        limits = trace.get_xlim(), trace.get_ylim()
+        animation._init_draw()
+        animation._draw_frame(3)
+        history = [line.get_ydata().copy() for line in lines]
+        assert all(len(values) == 3 for values in history)
+        for index in (0, 3, 1):
+            animation._draw_frame(index)
+            assert list(trace.lines) == lines
+            for line, values in zip(lines, history):
+                np.testing.assert_array_equal(line.get_xdata(), np.arange(index))
+                np.testing.assert_array_equal(line.get_ydata(), values[:index])
+                assert line.get_animated() == blit
+            assert (trace.get_xlim(), trace.get_ylim()) == limits
         assert flow.get_subplotspec().get_gridspec().get_height_ratios() == [3, 1]
         assert trace.get_ylabel() == FV.P
         assert [t.get_text() for t in trace.get_legend().get_texts()] == [
@@ -151,7 +173,8 @@ def test_panel_artists_and_cleanup(tmp_path, monkeypatch, animation_algo):
         assert kwargs["fps"] == 6
         raise OSError("synthetic encoder failure")
 
-    monkeypatch.setattr(ArtistAnimation, "save", inspect)
+    monkeypatch.setattr(Animator, "animate", set_blit)
+    monkeypatch.setattr(FuncAnimation, "save", inspect)
     output = FlowTurbineAnimation(
         turbines=[2, 0],
         turbine_variable=FV.P,

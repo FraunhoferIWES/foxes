@@ -166,7 +166,14 @@ def main(argv=None):
         reduction="states",
         var=args.var,
         show=True,
-        grid_pars=dict(resolution=5, x=1500, ymin=-200, ymax=200, zmin=0, zmax=250),
+        grid_pars=dict(
+            resolution=5,
+            x=args.deltax,
+            ymin=args.deltay - 200,
+            ymax=args.deltay + 200,
+            zmin=0,
+            zmax=250,
+        ),
         plot_pars=dict(rotor_color="red", cmap="BuPu" if args.var == FV.WD else None),
     )
     for variable in (FV.CT, FV.AMB_WD):

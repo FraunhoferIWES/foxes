@@ -14,14 +14,18 @@ from foxes.models.outputs import (
     FarmResultsOutput,
     FlowAnimation,
     FlowPlots2D,
+    PointCalculator,
+    PointResultsCountWriter,
     PointResultsOutput,
     RotorPointPlot,
     SliceData,
     SlicesData,
     StateTurbineMap,
     StatesRosePlotOutput,
+    WindRoseBinPlot,
     _point_calculation,
 )
+from foxes.core import OutputList
 from foxes.utils import Dict
 
 
@@ -84,12 +88,10 @@ def _capture_slice_output_chunks(monkeypatch):
     # Retain exact target, field and payload identities by engine chunk.
     captured = {
         "target_ids": {},
-        "target_fields": {},
-        "coordinate_copies": {},
+        "returned_keys": [],
         "payloads": {},
     }
     calculate = SliceData.calculate
-    collect_targets = SliceData._collect_targets
 
     def capture_calculate(
         self, algo, mdata, fdata, tdata, model_results, chunk_results=None
@@ -97,25 +99,17 @@ def _capture_slice_output_chunks(monkeypatch):
         result = calculate(
             self, algo, mdata, fdata, tdata, model_results, chunk_results
         )
+        assert "points" not in result[self._results_key][self.var("slice_metadata")]
         key = (mdata.chunki_states, mdata.chunki_points)
+        captured["returned_keys"].append(set(result))
         captured["target_ids"].setdefault(key, set()).add(id(tdata))
         captured["payloads"].setdefault(key, {})[self.result_name] = result[
-            self._result_key
+            self._results_key
         ]
         return result
 
-    def capture_targets(self, mdata, tdata, variables=None, include_points=True):
-        key = (mdata.chunki_states, mdata.chunki_points)
-        requested = self._required_variables() if variables is None else variables
-        captured["target_fields"].setdefault(key, []).extend(requested)
-        captured["coordinate_copies"][key] = (
-            captured["coordinate_copies"].get(key, 0) + include_points
-        )
-        return collect_targets(self, mdata, tdata, variables, include_points)
-
     # Observe base implementations across SliceData subclasses.
     monkeypatch.setattr(SliceData, "calculate", capture_calculate)
-    monkeypatch.setattr(SliceData, "_collect_targets", capture_targets)
     return captured
 
 
@@ -129,9 +123,10 @@ def _assert_slice_chunk_reuse(captured):
             outputs["slice_data"]["values"][FV.WS],
             outputs["flow_plot"]["values"][FV.WS],
         )
-        assert captured["target_fields"][key].count(FV.WS) == 1
-        assert captured["target_fields"][key].count(FV.WD) == 1
-        assert captured["coordinate_copies"][key] == 1
+        assert outputs["slice_data"]["points"] is outputs["flow_plot"]["points"]
+        assert {FV.WS, FV.WD} <= outputs["slice_data"]["values"].keys() | outputs[
+            "flow_plot"
+        ]["values"].keys()
 
 
 @pytest.mark.parametrize("variables", [[FV.REWS], None])
@@ -218,7 +213,7 @@ def test_slice_execution_contract(algorithm, plane, entry, monkeypatch):
     ):
         if entry == "calc_farm":
             result = algorithm.calc_farm(outputs=output)
-            assert blocks and max(blocks) == 2
+            assert blocks == [2, 2, 2] * 2
         else:
             farm = algorithm.calc_farm(outputs="farm_results_all", finalize=False)
             if entry == "calc_outputs":
@@ -541,14 +536,336 @@ def test_precomputed_points_ignore_unused_farm_results(algorithm):
 
 
 @pytest.mark.parametrize("entry", ["calc_farm", "calc_outputs"])
-def test_disagreeing_output_grids_raise(algorithm, entry):
+def test_outputs_reuse_first_grid(algorithm, entry, monkeypatch):
+    # Generated sources run once; supplied engine targets need no private science.
+    calls = []
+    point_blocks = _point_calculation.point_blocks
+
+    def capture(*args, **kwargs):
+        calls.append(args[3])
+        return point_blocks(*args, **kwargs)
+
+    monkeypatch.setattr(_point_calculation, "point_blocks", capture)
     outputs = [
-        SliceData(grid_pars={"n_img_points": (2, 3)}),
-        SliceData(grid_pars={"n_img_points": (3, 2)}),
+        SliceData(grid_pars={"n_img_points": (2, 3)}, result_name="first"),
+        SliceData(grid_pars={"n_img_points": (3, 2)}, result_name="second"),
     ]
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Only the first output may build a grid")
+
+    monkeypatch.setattr(outputs[1], "get_calc_points", forbidden)
     with foxes.Engine.new("numpy", verbosity=0):
-        with pytest.raises(ValueError, match="calculation points|Calculation points"):
-            getattr(algorithm, entry)(outputs=outputs)
+        results = getattr(algorithm, entry)(outputs=outputs)
+    xr.testing.assert_identical(results["first"], results["second"])
+    assert len(calls) == (1 if entry == "calc_farm" else 0)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "process"])
+def test_farm_collector_can_precede_a_nested_point_source(algorithm, backend):
+    points = np.array([[10.0, 0.0, 90.0], [20.0, 0.0, 90.0]])
+    source = PointCalculator(points=points, result_name="source")
+    collector = PointResultsOutput(variables=[FV.WS])
+    with foxes.Engine.new(
+        backend, n_procs=3, chunk_size_states=2, chunk_size_points=1, verbosity=0
+    ):
+        result = algorithm.calc_farm(
+            outputs=[collector, foxes.core.OutputList(outputs=[source])]
+        )
+    np.testing.assert_array_equal(result["source"].x, points[:, 0])
+    assert result[FC.POINT_RESULTS][FV.WS].dims == (FC.STATE, FC.POINT)
+    np.testing.assert_array_equal(
+        result[FC.POINT_RESULTS][FV.WS], [[6, 6], [8, 8], [10, 10]]
+    )
+
+
+@pytest.mark.parametrize(
+    "farm_states, states_sel",
+    [([30, 10], None), ([30, 10, 20], None), ([30, 10, 20], [20, 10])],
+)
+def test_configured_dynamic_points_follow_reused_farm_states(
+    algorithm, farm_states, states_sel
+):
+    states = np.array([10, 20, 30])
+    points = np.zeros((len(states), 2, 3))
+    points[:, :, 0] = 10.0 * states[:, None] + [0.0, 5.0]
+    points[:, :, 2] = 90.0
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=1, chunk_size_points=1, verbosity=0
+    ):
+        farm = algorithm.calc_farm(outputs="farm_results_all").sel(
+            {FC.STATE: farm_states}
+        )
+        result = algorithm.calc_outputs(
+            outputs=PointCalculator(points=points),
+            farm_results=farm,
+            states_sel=states_sel,
+        )
+
+    expected_states = farm_states if states_sel is None else states_sel
+    positions = np.searchsorted(states, expected_states)
+    np.testing.assert_array_equal(result[FC.STATE], expected_states)
+    np.testing.assert_array_equal(result.x, points[positions, :, 0])
+    expected_speed = np.array([6.0, 8.0, 10.0])[positions]
+    np.testing.assert_allclose(result[FV.WS], np.column_stack([expected_speed] * 2))
+
+
+@pytest.mark.parametrize(
+    "entry", ["calc_farm", "calc_points", "calc_outputs", "precomputed"]
+)
+def test_binned_rose_selects_a_point_from_the_matching_tile(algorithm, entry):
+    points = np.array([[0.0, 0.0, 90.0], [500.0, 0.0, 90.0]])
+    rose = WindRoseBinPlot(
+        FV.TI,
+        [0.0, 9.0, 20.0],
+        point=1,
+        use_points=True,
+        ws_var=FV.WS,
+        plot=False,
+    )
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=1, verbosity=0
+    ):
+        if entry == "calc_points":
+            result = algorithm.calc_points(None, points, outputs=rose, ambient=True)
+        elif entry == "precomputed":
+            data = algorithm.calc_points(
+                None, points, outputs="point_results_all", ambient=True, finalize=False
+            )
+            data[FV.TI] = xr.full_like(data[FV.TI], 0.08)
+            data[FV.TI].loc[{FC.POINT: 1}] = 0.15
+            data = data.assign_coords({FC.POINT: ["near", "far"]})
+            result = algorithm.calc_outputs(outputs=rose, point_results=data)
+        else:
+            source = PointCalculator(points=points)
+            result = getattr(algorithm, entry)(outputs=[source, rose])[rose.result_name]
+    expected = 0.15 if entry == "precomputed" else 0.08
+    np.testing.assert_allclose(result[FV.TI].sel({FV.AMB_WD: 270}), [expected] * 2)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_precomputed_geometry_broadcasts_only_static_coordinates(algorithm, dynamic):
+    results = _precomputed_slice_points()
+    x = np.broadcast_to(
+        results[FV.X], (results.sizes[FC.STATE], results.sizes[FC.POINT])
+    )
+    x = x.copy()
+    if dynamic:
+        x[1] += 10.0
+    results = results.assign_coords({FV.X: ((FC.STATE, FC.POINT), x)})
+    algorithm.initialize()
+    coordinates = algorithm._prepare_point_results(results)[FC.TARGETS].to_numpy()
+    np.testing.assert_array_equal(coordinates[:, :, 0, 0], x)
+    assert (coordinates.strides[0] == 0) == (not dynamic)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("states_sel", [None, [10, 30]])
+def test_precomputed_point_state_order_and_subset(algorithm, packed, states_sel):
+    results = _precomputed_slice_points().sel({FC.STATE: [30, 10]})
+    results = results.assign_coords({FC.POINT: [11, 12, 21, 22, 31, 32]})
+    if packed:
+        geometry = np.stack([results[v] for v in (FV.X, FV.Y, FV.H)], axis=-1)
+        results = results.drop_vars([FV.X, FV.Y, FV.H]).assign(
+            {FC.TARGETS: ((FC.POINT, FC.XYH), geometry)}
+        )
+    expected = results if states_sel is None else results.sel({FC.STATE: states_sel})
+    outputs = OutputList(
+        outputs=[PointResultsOutput(variables=[FV.WS, FV.WEIGHT])],
+        result_name_map={FC.POINT_RESULTS: "renamed"},
+    )
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=1, chunk_size_points=2, verbosity=0
+    ):
+        actual = algorithm.calc_outputs(
+            outputs=outputs, point_results=results, states_sel=states_sel, ret_dict=True
+        )["renamed"]
+    assert actual[FV.WS].dims == (FC.STATE, FC.POINT)
+    np.testing.assert_array_equal(actual[FC.STATE], expected[FC.STATE])
+    np.testing.assert_array_equal(actual[FC.POINT], expected[FC.POINT])
+    np.testing.assert_allclose(actual[FV.WS], expected[FV.WS])
+    np.testing.assert_allclose(actual[FV.WEIGHT][:, 0], expected[FV.WEIGHT])
+    np.testing.assert_allclose(actual[FV.H], 90.0)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mean_calculator_preserves_farm_weights_in_output_chain(algorithm, reverse):
+    points = _precomputed_slice_points()
+    farm = xr.Dataset(
+        {FV.WEIGHT: ((FC.STATE, FC.TURBINE), [[0.6], [0.3], [0.1]])},
+        coords={FC.STATE: [10, 20, 30], FC.TURBINE: [0]},
+    )
+    outputs = [
+        PointCalculator(states_mean=True, variables=[FV.WS], result_name="calculator"),
+        PointResultsOutput(aggregate_states=True, variables=[FV.WS]),
+        SliceData(
+            aggregate_states=True,
+            states_sel=[10, 20],
+            variables=[FV.WS],
+            result_name="selected",
+        ),
+    ]
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=3, verbosity=0
+    ):
+        actual = algorithm.calc_outputs(
+            outputs=outputs[::-1] if reverse else outputs,
+            farm_results=farm,
+            point_results=points,
+        )
+    np.testing.assert_allclose(actual["calculator"][FV.WS], 7.0 + np.arange(6))
+    np.testing.assert_allclose(actual[FC.MEAN_POINT_RESULTS][FV.WS], 8.6 + np.arange(6))
+    np.testing.assert_allclose(
+        np.sort(actual["selected"][FV.WS].values.ravel()), 7.2 + np.arange(6)
+    )
+
+
+@pytest.mark.parametrize("mean", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_chunk_limited_slice_with_independent_collector_fields(
+    algorithm, mean, reverse
+):
+    points = _precomputed_slice_points()
+    outputs = [
+        PointResultsOutput(aggregate_states=mean, variables=[FV.WS]),
+        SliceData(
+            aggregate_states=mean, variables=[FV.WD], chunk=0, result_name="slice"
+        ),
+    ]
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=3, verbosity=0
+    ):
+        actual = algorithm.calc_outputs(
+            outputs=outputs[::-1] if reverse else outputs, point_results=points
+        )
+    key = FC.MEAN_POINT_RESULTS if mean else FC.POINT_RESULTS
+    expected = 8.6 + np.arange(6) if mean else points[FV.WS]
+    np.testing.assert_allclose(actual[key][FV.WS], expected)
+    np.testing.assert_allclose(actual["slice"][FV.WD], 270.0)
+
+
+def test_mean_interval_writer_with_chunk_limited_slice(algorithm, tmp_path):
+    points = _precomputed_slice_points()
+    writer = PointResultsCountWriter(
+        "points", 2, variables=[FV.WS], aggregate_states=True, out_dir=tmp_path
+    )
+    slicer = SliceData(
+        aggregate_states=True, variables=[FV.WD], chunk=(0, 0), result_name="slice"
+    )
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=3, verbosity=0
+    ):
+        actual = algorithm.calc_outputs(outputs=[writer, slicer], point_results=points)
+    np.testing.assert_allclose(actual["slice"][FV.WD], 270.0)
+    with xr.open_dataset(tmp_path / "points_000000.nc") as written:
+        assert set(written.data_vars) == {FV.WS}
+        np.testing.assert_allclose(written[FV.WS][:, 0], 7.2 + np.arange(6))
+    with xr.open_dataset(tmp_path / "points_000001.nc") as written:
+        np.testing.assert_allclose(written[FV.WS][:, 0], 10.0 + np.arange(6))
+
+
+@pytest.mark.parametrize("mode", ["raw", "mean", "slice"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_chunk_limited_ambient_sibling_does_not_change_full_output(
+    algorithm, mode, reverse
+):
+    points = _precomputed_slice_points()
+    points[FV.AMB_WS] = points[FV.WS] + 1
+    full = (
+        SliceData(variables=[FV.WS], aggregate_states=True, result_name="full")
+        if mode == "slice"
+        else PointResultsOutput(ambient_vars=False, aggregate_states=mode == "mean")
+    )
+    preview = SliceData(
+        variables=[FV.AMB_WS],
+        aggregate_states=mode != "raw",
+        chunk=0,
+        result_name="preview",
+    )
+    key = {"raw": FC.POINT_RESULTS, "mean": FC.MEAN_POINT_RESULTS, "slice": "full"}[
+        mode
+    ]
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=3, verbosity=0
+    ):
+        expected = algorithm.calc_outputs(outputs=full, point_results=points)
+        actual = algorithm.calc_outputs(
+            outputs=[preview, full] if reverse else [full, preview],
+            point_results=points,
+        )
+    xr.testing.assert_identical(actual[key], expected)
+    assert FV.AMB_WS in actual["preview"]
+
+
+@pytest.mark.parametrize("extra_point", [False, True])
+def test_multiple_planes_use_supplied_geometry(algorithm, extra_point):
+    lower = _precomputed_slice_points()
+    upper = lower.assign_coords({FV.H: lower[FV.H] + 20}).assign(
+        {FV.WS: lower[FV.WS] + 100}
+    )
+    data = xr.concat([lower, upper], dim=FC.POINT, data_vars="minimal")
+    order = np.column_stack((np.arange(6), np.arange(6, 12))).ravel()
+    if extra_point:
+        order = np.append(order, 0)
+    data = data.isel({FC.POINT: order}).assign_coords({FC.POINT: np.arange(len(order))})
+    output = SlicesData(positions=[110.0, 90.0])
+    with foxes.Engine.new("numpy", chunk_size_points=2, verbosity=0):
+        if extra_point:
+            with pytest.raises(ValueError, match="rectangular"):
+                algorithm.calc_outputs(outputs=output, point_results=data)
+            return
+        result = algorithm.calc_outputs(outputs=output, point_results=data)
+    np.testing.assert_array_equal(result["z"], [110, 90])
+    np.testing.assert_allclose(result[FV.WS].isel(state=0, x=0, y=0), [106, 6])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mean_slices_share_fields_with_partial_selection(
+    algorithm, reverse, monkeypatch
+):
+    # A later partial selection must preserve earlier slice metadata and fields.
+    outputs = [
+        SliceData(
+            variables=[FV.WS],
+            reduction="mean",
+            result_name="all_states",
+            grid_pars={"n_img_points": (2, 3)},
+        ),
+        SliceData(
+            variables=[FV.WD],
+            reduction="mean",
+            states_isel=[0, 2],
+            result_name="selected",
+            grid_pars={"n_img_points": (2, 3)},
+        ),
+    ]
+    captured = _capture_slice_output_chunks(monkeypatch)
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        results = algorithm.calc_farm(outputs=outputs[::-1] if reverse else outputs)
+    np.testing.assert_allclose(results["all_states"][FV.WS], 8.6)
+    np.testing.assert_allclose(results["selected"][FV.WD], 189.0)
+    assert all(keys == {FC.MEAN_POINT_RESULTS} for keys in captured["returned_keys"])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mean_slice_ignores_zero_weight_nans_with_partial_sibling(algorithm, reverse):
+    points = _precomputed_slice_points()
+    points[FV.WEIGHT].values[:] = [0.0, 0.25, 0.75]
+    points[FV.WS].values[0] = np.nan
+    points[FV.WD].values[0] = np.nan
+    all_states = SliceData(
+        variables=[FV.WS, FV.WD], reduction="mean", result_name="all"
+    )
+    subset = SliceData(reduction="mean", states_isel=[1], result_name="subset")
+    outputs = [subset, all_states] if reverse else [all_states, subset]
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        expected = algorithm.calc_outputs(outputs=all_states, point_results=points)
+        actual = algorithm.calc_outputs(outputs=outputs, point_results=points)
+    xr.testing.assert_identical(actual["all"], expected)
+    np.testing.assert_allclose(
+        np.sort(actual["all"][FV.WS].values, axis=None), 9.5 + np.arange(6)
+    )
+    np.testing.assert_allclose(actual["all"][FV.WD], 270.0)
 
 
 def test_output_selectors_remain_strings_and_lists(algorithm):
@@ -770,10 +1087,11 @@ def test_named_flow_plot_uses_slice_data(
     ):
         result = algorithm.calc_farm(outputs=name)
     printed = capsys.readouterr().out
-    assert output._grid_key == output.var("slice_points")
-    assert output._result_key == output.var("slice_chunks")
+    assert output._results_key == (
+        FC.MEAN_POINT_RESULTS if reduction == "mean" else FC.POINT_RESULTS
+    )
     assert output._selection_key == output.var("slice_selection")
-    assert output._grid_key in printed
+    assert f"  {FC.POINTS}: ndarray" in printed
     assert "animation" not in printed.lower()
     if plot:
         import matplotlib.pyplot as plt
@@ -826,6 +1144,14 @@ def test_flow_plot_data_reuses_reordered_precomputed_values(
     output = FlowPlots2D(
         plane=plane, reduction=reduction, data_format=data_format, plot=False
     )
+    field_data = output._field_data
+    calls = []
+
+    def prepare_fields(self, *args, **kwargs):
+        calls.append(None)
+        return field_data(*args, **kwargs)
+
+    monkeypatch.setattr(FlowPlots2D, "_field_data", prepare_fields)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("Precomputed flow plots must use actual supplied data")
@@ -839,6 +1165,7 @@ def test_flow_plot_data_reuses_reordered_precomputed_values(
         _, data, *_ = algorithm.calc_outputs(
             outputs=output, farm_results=farm, point_results=precomputed
         )
+    assert len(calls) == 1
     expected = values.reshape(3, 2, 3)
     if reduction == "mean":
         expected = np.einsum("s,sab->ab", [0.2, 0.3, 0.5], expected)
@@ -859,12 +1186,20 @@ def test_mean_slice_worker_payload_has_no_state_frames(
     if output_type is FlowPlots2D:
         kwargs["plot"] = False
     output = output_type(reduction="mean", grid_pars={"n_img_points": (2, 3)}, **kwargs)
-    calculate = type(output).calculate
+    calculate = SliceData.calculate
     payloads = []
+    block_sizes = []
 
-    def capture(self, *args, **kwargs):
-        result = calculate(self, *args, **kwargs)
-        payload = result[self._result_key]
+    def capture(self, algo, mdata, fdata, tdata, model_results, chunk_results=None):
+        result = calculate(
+            self, algo, mdata, fdata, tdata, model_results, chunk_results
+        )
+        if tdata is not None:
+            block_sizes.append(tdata.n_targets)
+            return result
+        shared = result[self._results_key]
+        assert FC.STATE not in shared["coords"]
+        payload = self._slice_chunk(shared)
         assert payload["points"].shape[0] == 1
         assert payload["states"].shape == (1,)
         assert payload["order"].size == 0
@@ -876,12 +1211,53 @@ def test_mean_slice_worker_payload_has_no_state_frames(
         payloads.append(payload)
         return result
 
-    monkeypatch.setattr(type(output), "calculate", capture)
+    monkeypatch.setattr(SliceData, "calculate", capture)
     with foxes.Engine.new(
         "numpy", chunk_size_states=chunk_size, chunk_size_points=2, verbosity=0
     ):
         algorithm.calc_farm(outputs=output)
     assert len(payloads) == (3 if chunk_size == 1 else 1)
+    assert block_sizes and max(block_sizes) == 2
+    assert sum(block_sizes) == sum(p["points"].shape[1] for p in payloads)
+
+
+@pytest.mark.parametrize("aggregate_points", [None, "all"])
+def test_generated_mean_siblings_share_each_target_block(
+    algorithm, monkeypatch, aggregate_points
+):
+    get_point_data = PointResultsOutput._get_point_data
+    farm_point_blocks = PointResultsOutput._farm_point_blocks
+    block_sizes = []
+
+    def forbid_history(self, algo, mdata, fdata, tdata):
+        if tdata is None:
+            pytest.fail("Compatible point means materialized a generated grid history")
+        return get_point_data(self, algo, mdata, fdata, tdata)
+
+    def capture(self, *args):
+        for block in farm_point_blocks(self, *args):
+            block_sizes.append(block.n_targets)
+            yield block
+
+    output = SliceData(
+        variables=[FV.WD],
+        aggregate_states=True,
+        result_name="directions",
+        grid_pars={"n_img_points": (2, 3)},
+    )
+    collector = PointResultsOutput(
+        variables=[FV.WS], aggregate_states=True, aggregate_points=aggregate_points
+    )
+    monkeypatch.setattr(PointResultsOutput, "_get_point_data", forbid_history)
+    monkeypatch.setattr(PointResultsOutput, "_farm_point_blocks", capture)
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=2, verbosity=0
+    ):
+        result = algorithm.calc_farm(outputs=[collector, output])
+    key = FC.MEAN_TOTAL_POINT_RESULTS if aggregate_points else FC.MEAN_POINT_RESULTS
+    np.testing.assert_allclose(result[key][FV.WS], 8.6)
+    np.testing.assert_allclose(result["directions"][FV.WD], 270.0)
+    assert block_sizes == [2] * 6
 
 
 def test_mean_slice_keeps_only_explicitly_requested_state_labels(algorithm):
@@ -947,7 +1323,7 @@ def test_slice_owns_flat_formatting_inputs(algorithm, monkeypatch, output_type):
         results = algorithm.calc_farm(outputs=output, ret_dict=True)
     assert len(results_seen) == 1
     assert set(results) == {output.result_name}
-    assert not results_seen[0]
+    assert set(results_seen[0]) == {output._results_key}
     assert output.normalize is normalize
     assert output.normalize_v is normalize_v
     assert output.label_map is label_map
@@ -1064,3 +1440,105 @@ def test_iterative_named_output_reuses_supplied_farm_results(algorithm, monkeypa
             outputs="selected_power", farm_results=farm, states_sel=[10, 30]
         )
     np.testing.assert_allclose(result[FV.P].values[:, 0], [3.0, 19.0])
+
+
+@pytest.mark.parametrize("states_sel", [None, [30, 10]])
+def test_iterative_calc_outputs_calculates_missing_farm_results(algorithm, states_sel):
+    algorithm.farm.turbines[0].models = ["NREL5MW"]
+    algo = foxes.algorithms.Iterative(
+        algorithm.farm,
+        algorithm.states,
+        wake_models=[],
+        mod_cutin={"modify_ct": False},
+        verbosity=0,
+    )
+    output = PointCalculator(points=[[0.0, 0.0, 90.0], [50.0, 0.0, 90.0]])
+    with foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=1, verbosity=0
+    ):
+        result = algo.calc_outputs(outputs=output, states_sel=states_sel)
+    labels = [10, 20, 30] if states_sel is None else states_sel
+    np.testing.assert_array_equal(result[FC.STATE], labels)
+    np.testing.assert_allclose(result[FV.WS][:, 0], 4 + np.asarray(labels) / 5)
+
+
+def test_generated_rotated_slice_at_map_scale(algorithm):
+    algorithm.farm.turbines[0].xy[:] = [400_000.0, 6_100_000.0]
+    output = SliceData(
+        plane="xz",
+        ret_grid=True,
+        grid_pars={"x_direction": 230.0, "n_img_points": (3, 5)},
+    )
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        result, (x, y, z, points) = algorithm.calc_farm(outputs=output)
+    assert result[FV.WS].dims == (FC.STATE, "z", "x")
+    assert result[FV.WS].shape == (3, 5, 3)
+    assert points.shape == (15, 3)
+    np.testing.assert_array_equal(result["x"], x)
+    np.testing.assert_array_equal(result["z"], z)
+    np.testing.assert_allclose(
+        y, np.dot([400_000.0, 6_100_000.0], foxes.utils.wd2uv(140.0)), rtol=0, atol=1e-8
+    )
+    np.testing.assert_allclose(result[FV.WS].values[:, 0, 0], [6.0, 8.0, 10.0])
+
+
+@pytest.mark.parametrize("plane", ["xz", "yz"])
+@pytest.mark.parametrize("multiple", [False, True])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_rotated_slices_match_map_scale_coordinates(
+    algorithm, plane, multiple, invalid
+):
+    source = _precomputed_slice_points()
+    angle = 230.0
+    along = foxes.utils.wd2uv(angle)
+    across = np.array([-along[1], along[0]])
+    ia, ic = (0, 1) if plane == "xz" else (1, 0)
+    basis = (along, across)
+    centre = np.array([400_000.0, 6_100_000.0])
+    horizontal = centre @ basis[ia] + np.array([-200.0, 0.0, 200.0])
+    heights = np.array([50.0, 90.0])
+    positions = centre @ basis[ic] + np.array([100.0, -100.0])[: 2 if multiple else 1]
+    h, z = np.meshgrid(horizontal, heights, indexing="ij")
+    xy = np.concatenate(
+        [
+            h.ravel()[:, None] * basis[ia] + position * basis[ic]
+            for position in positions
+        ]
+    )
+    if invalid:
+        xy[0] += 0.01 * basis[ic if not multiple else ia]
+    else:
+        # A few ulps of world-coordinate roundoff must not split a grid line.
+        xy[0] = np.nextafter(xy[0], np.inf)
+    n_points = len(xy)
+    order = np.random.default_rng(42).permutation(n_points)
+    points = xr.Dataset(
+        {FV.WS: ((FC.STATE, FC.POINT), source[FV.WS].values[:, :1] + order)},
+        coords={
+            FC.STATE: source[FC.STATE],
+            FC.POINT: np.arange(n_points),
+            FV.X: (FC.POINT, xy[order, 0]),
+            FV.Y: (FC.POINT, xy[order, 1]),
+            FV.H: (FC.POINT, np.tile(z.ravel(), len(positions))[order]),
+        },
+    )
+    options = dict(plane=plane, grid_pars={"x_direction": angle})
+    output = (
+        SlicesData(positions=positions, **options) if multiple else SliceData(**options)
+    )
+    with foxes.Engine.new("numpy", chunk_size_points=2, verbosity=0):
+        if invalid:
+            with pytest.raises(ValueError, match="rectangular"):
+                algorithm.calc_outputs(outputs=output, point_results=points)
+            return
+        result = algorithm.calc_outputs(outputs=output, point_results=points)
+    np.testing.assert_allclose(result[plane[0]], horizontal, atol=1e-8, rtol=0)
+    np.testing.assert_array_equal(result["z"], heights)
+    expected = source[FV.WS].values[:, :1] + np.arange(n_points)
+    if multiple:
+        normal = "xy"[ic]
+        np.testing.assert_array_equal(result[normal], positions)
+        actual = result[FV.WS].transpose(FC.STATE, normal, plane[0], "z")
+    else:
+        actual = result[FV.WS].transpose(FC.STATE, plane[0], "z")
+    np.testing.assert_array_equal(actual.values.reshape(3, -1), expected)

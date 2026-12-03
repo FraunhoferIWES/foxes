@@ -21,9 +21,11 @@ numerical slices, point data and NetCDF writers still run.
 python run.py --nofig
 ```
 
-The runner executes this example once, in a temporary directory. Its quick mode uses bounded local inputs and a local engine; generated files are removed.
+Normal aggregate runs skip this example. Run the command above directly on a
+configured Slurm cluster to submit jobs. The aggregate runner's `--quick` mode
+uses the local NumPy engine and bounded inputs in a temporary directory.
 
-<!-- run-all: python run.py -->
+<!-- run-all: skip "Slurm jobs require a configured cluster; run run.py directly" -->
 <!-- run-all-quick: python run.py -e numpy -->
 
 Verbosity (`-v`/`--verbosity`) defaults to `2`. Levels `2` and `3` print every returned

@@ -193,10 +193,9 @@ def _gen_states_fig(
         if plane == "xy"
         else (grid[0] if plane == "xz" else grid[1], grid[2])
     )
+    if animated:
+        vmin, vmax = _animation_limits(values, vmin, vmax)
     for si, state in enumerate(states):
-        vmin, vmax, add_bar = _animation_limits(
-            plane, animated, si, values, vmin, vmax, add_bar
-        )
         frame_title = (
             _slice_title(plane, title, si, state, parameters, grid)
             if not animated or callable(title)
@@ -210,70 +209,68 @@ def _gen_states_fig(
             x_pos=a_pos,
             y_pos=b_pos,
             title=frame_title,
-            add_bar=add_bar,
+            add_bar=add_bar and (not animated or si == 0),
             vmin=vmin,
             vmax=vmax,
             quiv=quiver,
             animated=animated,
             show_rotor_dict=_rotor_data(fres, si, rotor_color),
             rotor_plane=plane,
+            x_direction=parameters["x_direction"] if plane != "xy" else 270,
             **_plane_options(plane, grid),
             **kwargs,
         )
 
 
 def _animation_limits(
-    plane: str,
-    animated: bool,
-    si: int,
     values: np.ndarray,
-    vmin: Any,
-    vmax: Any,
-    add_bar: bool,
-) -> tuple[Any, Any, bool]:
-    """Apply the existing horizontal and vertical animation color policies.
+    vmin: float | None,
+    vmax: float | None,
+) -> tuple[float, float]:
+    """Resolve shared color limits from the finite samples of all frames.
 
     Parameters
     ----------
-    plane
-        Slice orientation, ``"xy"``, ``"xz"`` or ``"yz"``.
-    animated
-        Apply frame-to-frame animation policies when enabled.
-    si
-        Positional frame index.
     values
         Read-only values for all frames and grid points.
     vmin
         Current lower color limit; ``None`` permits automatic selection.
     vmax
         Current upper color limit; ``None`` permits automatic selection.
-    add_bar
-        Current color-bar selection.
 
     Returns
     -------
     lower
-        Lower limit, derived globally only on the first animated xy frame.
+        Global lower limit unless supplied explicitly.
     upper
-        Upper limit, derived globally only on the first animated xy frame.
-    color_bar
-        Disabled after the first animated frame in xy, or in vertical planes
-        only when both limits are explicit. NaNs are not ignored in extrema.
+        Global upper limit unless supplied explicitly. With no finite data,
+        use a unit-width scale anchored at any supplied limit.
+
+    Notes
+    -----
+    Coincident limits expand to the colorbar's nonsingular range so drawing
+    the colorbar cannot change the first frame's scale relative to later frames.
     """
-    if animated and plane == "xy" and si == 0:
-        vmin = vmin if vmin is not None else np.min(values)
-        vmax = vmax if vmax is not None else np.max(values)
-    if (
-        animated
-        and si > 0
-        and (plane == "xy" or (vmin is not None and vmax is not None))
-    ):
-        add_bar = False
-    return vmin, vmax, add_bar
+    from matplotlib.transforms import nonsingular
+
+    if vmin is None or vmax is None:
+        finite = np.isfinite(values)
+        if np.any(finite):
+            sample = values.flat[np.argmax(finite)]
+            if vmin is None:
+                vmin = float(np.min(values, where=finite, initial=sample))
+            if vmax is None:
+                vmax = float(np.max(values, where=finite, initial=sample))
+        else:
+            vmin = vmin if vmin is not None else (0.0 if vmax is None else vmax - 1.0)
+            vmax = vmax if vmax is not None else vmin + 1.0
+    if vmin == vmax:
+        return nonsingular(vmin, vmax, expander=0.1)
+    return vmin, vmax
 
 
 def _plane_options(plane: str, grid: tuple) -> dict[str, Any]:
-    """Select exact rotor-slice filtering and yz horizontal-axis inversion.
+    """Select rotor-slice filtering and yz horizontal-axis inversion.
 
     Parameters
     ----------
@@ -286,14 +283,14 @@ def _plane_options(plane: str, grid: tuple) -> dict[str, Any]:
     -------
     options
         New keyword mapping for ``get_fig``. Horizontal slices add no options;
-        vertical slices filter turbine centres with zero absolute tolerance.
+        vertical slices allow the rounding used to recover the grid coordinates.
     """
     options: dict[str, Any] = {}
     if plane != "xy":
         options["rotor_slice"] = {
             "axis": "y" if plane == "xz" else "x",
             "value": grid[1 if plane == "xz" else 0],
-            "tol": 0.0,
+            "tol": 1.0e-10,
         }
     if plane == "yz":
         options["invert_axis"] = "x"

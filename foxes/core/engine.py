@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from .output import Output
 
 __global_engine_data__: dict[str, Engine | None] = dict(engine=None)
+_OUTPUT_WRITE_FUTURES = "__output_write_futures"
 
 
 @dataclass
@@ -190,9 +192,11 @@ class Engine(ABC):
         Parameters
         ----------
         chunk_size_states
-            The size of a states chunk.
+            Maximum states per chunk on chunking engines; ``None`` plans
+            chunks automatically.
         chunk_size_points
-            The size of a points chunk.
+            Maximum targets per point chunk, or per inner point block during
+            farm output evaluation; ``None`` leaves the size automatic.
         n_procs
             The number of processes to be used, or ``None`` for automatic
             selection.
@@ -441,6 +445,20 @@ class Engine(ABC):
         for future in futures:
             yield self.await_result(future)
 
+    def _drain_failed_tasks(self, futures: dict[Any, Any]) -> None:
+        """Finish outstanding workers without replacing the original failure."""
+        for key, future in futures.items():
+            try:
+                self.await_result(future)
+            except Exception as error:
+                warnings.warn(
+                    f"{self.name}: Pending task {key} also failed during cleanup: "
+                    f"{type(error).__name__}: {error}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+        futures.clear()
+
     @abstractmethod
     def map(
         self,
@@ -570,63 +588,48 @@ class Engine(ABC):
         chunk_sizes_targets
             The sizes of all target chunks, with shape ``(n_chunks_targets,)``.
 
+        Raises
+        ------
+        ValueError
+            If no states are available, or an explicit chunk limit is nonpositive.
         """
-        # determine states chunks:
+        if n_states < 1:
+            raise ValueError(f"{self.name}: Cannot plan chunks without states")
         if self.chunk_size_states is None:
             n_chunks_states = min(self.n_workers, n_states)
-            chunk_size_states = max(int(n_states / self.n_workers), 1)
         else:
-            chunk_size_states = min(n_states, self.chunk_size_states)
-            n_chunks_states = max(int(n_states / chunk_size_states), 1)
-            if int(n_states / n_chunks_states) > chunk_size_states:
-                n_chunks_states += 1
-                chunk_size_states = int(n_states / n_chunks_states)
+            if self.chunk_size_states < 1:
+                raise ValueError(f"{self.name}: chunk_size_states must be positive")
+            n_chunks_states = (n_states - 1) // self.chunk_size_states + 1
 
-        # determine points chunks:
-        chunk_sizes_targets: np.ndarray = np.asarray(
-            [n_targets], dtype=config.dtype_int
-        )
-        if n_targets > 1:
-            if self.chunk_size_points is None:
-                if n_targets < max(n_states, 1000):
-                    chunk_size_targets = n_targets
-                    n_chunks_targets = 1
-                else:
-                    n_chunks_targets = min(self.n_workers, n_targets)
-                    chunk_size_targets = max(int(n_targets / self.n_workers), 1)
-                    if self.chunk_size_states is None and n_chunks_states > 1:
-                        while chunk_size_states * chunk_size_targets > n_targets:
-                            n_chunks_states += 1
-                            chunk_size_states = int(n_states / n_chunks_states)
-            else:
-                chunk_size_targets = min(n_targets, self.chunk_size_points)
-                n_chunks_targets = max(int(n_targets / chunk_size_targets), 1)
-            if int(n_targets / n_chunks_targets) > chunk_size_targets:
-                n_chunks_targets += 1
-                chunk_size_targets = int(n_targets / n_chunks_targets)
-            chunk_sizes_targets = np.full(
-                n_chunks_targets, chunk_size_targets, dtype=config.dtype_int
-            )
-            extra = n_targets - n_chunks_targets * chunk_size_targets
-            if extra > 0:
-                chunk_sizes_targets[-extra:] += 1
+        if self.chunk_size_points is not None:
+            if self.chunk_size_points < 1:
+                raise ValueError(f"{self.name}: chunk_size_points must be positive")
+            n_chunks_targets = max(1, (n_targets - 1) // self.chunk_size_points + 1)
+        elif n_targets < max(n_states, 1000):
+            n_chunks_targets = 1
+        else:
+            n_chunks_targets = min(self.n_workers, n_targets)
+            if self.chunk_size_states is None and n_chunks_states > 1:
+                # Bound automatic state/target tiles by roughly one row of targets.
+                largest_tile = (n_targets - 1) // n_chunks_targets + 1
+                states_per_tile = n_targets // largest_tile
+                n_chunks_states = max(
+                    n_chunks_states, (n_states - 1) // states_per_tile + 1
+                )
 
-            s = np.sum(chunk_sizes_targets)
-            assert s == n_targets, (
-                f"Targets count mismatch: Expecting {n_targets}, chunks sum is {s}. Chunks: {[int(c) for c in chunk_sizes_targets]}"
-            )
-
-        chunk_sizes_states = np.full(n_chunks_states, chunk_size_states)
-        extra = n_states - n_chunks_states * chunk_size_states
-        if extra > 0:
-            chunk_sizes_states[-extra:] += 1
-
-        s = np.sum(chunk_sizes_states)
-        assert s == n_states, (
-            f"States count mismatch: Expecting {n_states}, chunks sum is {s}. Chunks: {[int(c) for c in chunk_sizes_states]}"
+        return (
+            self._balanced_chunk_sizes(n_states, n_chunks_states),
+            self._balanced_chunk_sizes(n_targets, n_chunks_targets),
         )
 
-        return chunk_sizes_states, chunk_sizes_targets
+    @staticmethod
+    def _balanced_chunk_sizes(n_items: int, n_chunks: int) -> np.ndarray:
+        size, remainder = divmod(n_items, n_chunks)
+        sizes = np.full(n_chunks, size, dtype=config.dtype_int)
+        if remainder:
+            sizes[-remainder:] += 1
+        return sizes
 
     def get_chunk_input_data(
         self,
@@ -736,6 +739,8 @@ class Engine(ABC):
                     mdata=mdata,
                     s_states=s_states,
                     s_targets=s_targets,
+                    targets_i0=i0_targets,
+                    n_targets_total=point_data.sizes[FC.TARGET],
                     callback=None,
                     states_i0=i0_states,
                     n_states=n_states,
@@ -798,7 +803,8 @@ class Engine(ABC):
         model_data
             The initial model data.
         farm_data
-            The initial farm data.
+            The initial farm data. Output-only workers receive declared farm
+            fields and their dependencies; initial-result hooks see all fields.
         point_data
             The initial point data.
         extra_data
@@ -886,6 +892,15 @@ class Engine(ABC):
                     and output.requires_chunk_calculation
                     and (farm_data is not None or point_data is not None)
                 ):
+                    if model is None and output is not None and farm_data is not None:
+                        fields = output.fdata_variables
+                        if fields is not None:
+                            required = set(fields)
+                            if FV.TXYH in required and FV.TXYH not in farm_data:
+                                required.update((FV.X, FV.Y, FV.H))
+                            farm_data = farm_data.drop_vars(
+                                [v for v in farm_data.data_vars if v not in required]
+                            )
                     collected_results = self._run_calculation(
                         calculation,
                         algo,
@@ -912,8 +927,17 @@ class Engine(ABC):
                     results = collected_results
                 failed = False
             finally:
-                del collected_results
-                self._cleanup_calculation(calculation, failed)
+                try:
+                    if failed:
+                        writes = collected_results.pop(_OUTPUT_WRITE_FUTURES, None)
+                        if writes:
+                            active = get_engine(error=False)
+                            (self if active is None else active)._drain_failed_tasks(
+                                writes
+                            )
+                finally:
+                    del collected_results
+                    self._cleanup_calculation(calculation, failed)
 
             calculation.chunk_store.update(calculation.new_chunk_store)
             return results

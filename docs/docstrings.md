@@ -421,7 +421,7 @@ AutoAPI pages explicitly, run:
 
 ```console
 uv sync --extra test --extra doc
-uv run sphinx-build -E -b html docs/source docs/build/html
+uv run sphinx-build -E -b html -D nb_execution_mode=off docs/source docs/build/html
 ```
 
 Generated AutoAPI pages under `docs/source/_*` and HTML under `docs/build/` are

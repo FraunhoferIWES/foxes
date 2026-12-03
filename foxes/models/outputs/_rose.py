@@ -202,9 +202,18 @@ def _bins_get_figure(
     if output.nofig:
         return None
     wd_delta = 360 / data.sizes[wd_var]
-    wd_bins = np.mod(90 - data.attrs[f"{wd_var}_bounds"], 360)
-    wd_bins = np.radians(wd_bins)
-    ws_bins = data.attrs[f"{ws_var}_bounds"]
+    # Keep angular edges unwrapped and subdivide sectors so coarse bins follow arcs.
+    wd_edges = np.asarray(data.attrs[f"{wd_var}_bounds"])
+    subdivisions = max(1, int(np.ceil(np.max(np.diff(wd_edges)) / 5)))
+    wd_bins = wd_edges[:-1, None] + np.diff(wd_edges)[:, None] * (
+        np.arange(subdivisions) / subdivisions
+    )
+    wd_bins = np.radians(90 - np.r_[wd_bins.ravel(), wd_edges[-1]])
+    ws_bins = np.asarray(data.attrs[f"{ws_var}_bounds"], dtype=float).copy()
+    open_ended = np.isposinf(ws_bins[-1])
+    if open_ended:
+        width = ws_bins[-2] - ws_bins[-3] if len(ws_bins) > 2 else max(ws_bins[0], 1)
+        ws_bins[-1] = ws_bins[-2] + width
     if ax is not None:
         if not isinstance(ax, PolarAxes):
             raise TypeError(
@@ -213,14 +222,22 @@ def _bins_get_figure(
     else:
         (fig, ax) = plt.subplots(figsize=figsize, subplot_kw={"projection": "polar"})
     (y, x) = np.meshgrid(ws_bins, wd_bins)
-    z = data[variable].to_numpy()
+    z = np.repeat(
+        data[variable].transpose(wd_var, ws_var).to_numpy(), subdivisions, axis=0
+    )
     options = {"shading": "flat"}
     options.update(kwargs)
     img = ax.pcolormesh(x, y, z, **options)
     tksl = np.arange(0, 360, max(wd_delta, 30))
     tks = np.radians(np.mod(90 - tksl, 360))
     ax.set_xticks(tks, [f"{d}°" for d in tksl])
-    ax.set_yticks(ws_bins)
+    ax.set_yticks(
+        ws_bins,
+        [
+            "∞" if open_ended and i == len(ws_bins) - 1 else f"{edge:g}"
+            for i, edge in enumerate(ws_bins)
+        ],
+    )
     ax.set_title(title)
     cbar = ax.figure.colorbar(img, ax=ax, pad=0.12)
     cbar.ax.set_title(variable)

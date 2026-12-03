@@ -3,7 +3,7 @@
 import io
 import os
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -133,6 +133,31 @@ def test_numpy_progress_advances_before_the_next_chunk(monkeypatch, points):
         else:
             algo.calc_farm()
     assert completed == list(range(1, (8 if points else 4) + 1))
+
+
+def test_explicit_chunk_sizes_cap_uneven_state_and_target_axes():
+    engine = foxes.Engine.new(
+        "numpy", chunk_size_states=2, chunk_size_points=4, verbosity=0
+    )
+    states, targets = engine.calc_chunk_sizes(5, 13)
+    np.testing.assert_array_equal(states, [1, 2, 2])
+    np.testing.assert_array_equal(targets, [3, 3, 3, 4])
+    _, farm_targets = engine.calc_chunk_sizes(5, 0)
+    np.testing.assert_array_equal(farm_targets, [0])
+
+
+def test_automatic_large_point_run_balances_both_axes():
+    engine = foxes.Engine.new(
+        "threads",
+        n_procs=3,
+        chunk_size_states=None,
+        chunk_size_points=None,
+        verbosity=0,
+    )
+    states, targets = engine.calc_chunk_sizes(8, 1001)
+    assert states.sum() == 8 and targets.sum() == 1001
+    assert len(states) > 2 and len(targets) == 2
+    assert max(states) * max(targets) <= 1001
 
 
 def test_ordered_collection_updates_progress_before_later_tasks_finish():
@@ -634,6 +659,68 @@ class _FailingOutput(FarmResultsOutput):
     def finalize_results(self, *args, **kwargs):
         # Fail after workers finish, proving success is not reported prematurely.
         raise OSError("synthetic finalization failure")
+
+
+def test_interval_writers_share_a_bounded_batch_on_the_engine(tmp_path, monkeypatch):
+    from foxes.models.outputs import farm_results_writers
+
+    workers = Barrier(3, timeout=5)
+    written = []
+    batches = []
+
+    def write(path, *args):
+        if path.stem.startswith("first") and not path.stem.endswith("000003"):
+            workers.wait()
+        written.append(path.name)
+
+    monkeypatch.setattr(farm_results_writers, "_data_to_nc", write)
+    outputs = [
+        FarmResultsCountWriter("first", 1, out_dir=tmp_path),
+        FarmResultsCountWriter("second", 4, out_dir=tmp_path),
+    ]
+    with foxes.Engine.new(
+        "threads", n_procs=4, chunk_size_states=1, verbosity=0
+    ) as engine:
+        await_results = engine.await_results
+
+        def await_batch(futures):
+            batches.append(len(futures))
+            return await_results(futures)
+
+        monkeypatch.setattr(engine, "await_results", await_batch)
+        assert _algorithm().calc_farm(outputs=outputs) == {}
+        assert batches == [3, 2]
+        assert sorted(written) == [
+            "first_000000.nc",
+            "first_000001.nc",
+            "first_000002.nc",
+            "first_000003.nc",
+            "second_000000.nc",
+        ]
+
+
+def test_failed_finalization_drains_pending_interval_writes(tmp_path, monkeypatch):
+    from foxes.models.outputs import farm_results_writers
+
+    write_result = object()
+    awaited = []
+    monkeypatch.setattr(farm_results_writers, "_data_to_nc", lambda *args: write_result)
+    writer = FarmResultsCountWriter("power", 4, out_dir=tmp_path)
+    with foxes.Engine.new(
+        "threads", n_procs=3, chunk_size_states=2, verbosity=0
+    ) as engine:
+        await_result = engine.await_result
+
+        def await_task(future):
+            result = await_result(future)
+            if result is write_result:
+                awaited.append(result)
+            return result
+
+        monkeypatch.setattr(engine, "await_result", await_task)
+        with pytest.raises(OSError, match="synthetic finalization failure"):
+            _algorithm().calc_farm(outputs=[_FailingOutput(), writer])
+        assert awaited == [write_result]
 
 
 def test_finalization_failure_closes_progress_and_releases_engine(capsys):

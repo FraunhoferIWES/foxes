@@ -10,6 +10,8 @@ import foxes.variables as FV
 from foxes.core import Output
 from foxes.utils import Dict, plot_wind_rose_bars
 
+from ._get_fig import _close_new_figures_on_error
+
 if TYPE_CHECKING:
     from xarray import Dataset
 
@@ -217,16 +219,21 @@ class SupportWindRosePlotOutput(Output):
         ------
         ValueError
             If supplied axes are insufficient, non-polar or on different figures.
+
+        Notes
+        -----
+        Failed rendering, saving or display closes newly opened figures only.
         """
         data = collected_results.pop(self.var("data"))
         plot_pars = collected_results.pop(self.var("plot_pars"))
         key = self.get_result_key("result")
         if not self.plot or self.nofig:
             return Dict({key: data}, _name="output_results")
-        figure = _get_figure(data, **plot_pars)
-        if self.to_file is not None:
-            figure.savefig(self.get_fpath(self.to_file), bbox_inches="tight")
-        self._show_figures()
+        with _close_new_figures_on_error():
+            figure = _get_figure(data, **plot_pars)
+            if self.to_file is not None:
+                figure.savefig(self.get_fpath(self.to_file), bbox_inches="tight")
+            self._show_figures()
         return Dict({key: (figure, data)}, _name="output_results")
 
 

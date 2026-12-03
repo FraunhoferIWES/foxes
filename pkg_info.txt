@@ -630,7 +630,9 @@ pygments==2.21.0
     #   nbmake
     #   pytest
     #   sphinx
-pygmo==2.20.0
+pygmo==2.19.5 ; python_full_version < '3.11'
+    # via foxes-opt
+pygmo==2.20.0 ; python_full_version >= '3.11'
     # via foxes-opt
 pymoo==0.6.2
     # via foxes-opt

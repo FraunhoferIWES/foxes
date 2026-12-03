@@ -9,13 +9,14 @@ import numpy as np
 
 import foxes.constants as FC
 from foxes.core import get_engine
+from foxes.core.engine import _OUTPUT_WRITE_FUTURES
 from foxes.utils import Dict
 
-from ._result_data import _Results, _combine_chunks, _select_states
 from ._aggregation import _merge_statistics, _state_statistics
+from ._result_data import _Results, _combine_chunks, _select_states
 
 if TYPE_CHECKING:
-    from foxes.core import Algorithm, Engine, MData
+    from foxes.core import Algorithm, Engine
 
 
 class _ResultsWriterOutput(Protocol):
@@ -23,9 +24,6 @@ class _ResultsWriterOutput(Protocol):
 
     name: str
     write_nc_pars: dict[str, Any]
-
-    @property
-    def _result_key(self) -> str: ...
 
     def var(self, name: str) -> str: ...
 
@@ -79,9 +77,14 @@ class _ResultsCountWriter:
         self.n_states_per_file = n_states_per_file
 
     @property
-    def _result_key(self) -> str:
-        """Return the result key managed by the owning output."""
-        return self.output._result_key
+    def _buffer_key(self) -> str:
+        """Key for unfinished intervals, independent of shared tiles."""
+        return self.output.var("file_intervals")
+
+    def state_offset(self, collected_results: Dict[str, Any]) -> int:
+        """Return the number of states already received by this writer."""
+        buffer = collected_results.get(self._buffer_key)
+        return 0 if buffer is None else buffer["state_offset"]
 
     def add_initial_collected_results(self, collected_results: Dict[str, Any]) -> None:
         """Store NetCDF options before worker execution.
@@ -154,13 +157,12 @@ class _ResultsCountWriter:
         """Identify a count interval independently of chunk arrival."""
         return offset // self.n_states_per_file
 
-    def _state_intervals(self, mdata: MData, payload: _Results) -> dict[str, Any]:
-        """Reduce each worker-local file interval without returning state histories."""
+    def _state_intervals(self, payload: _Results, offset: int | None) -> dict[str, Any]:
+        """Reduce each file interval beginning at the supplied global state offset."""
         states = payload["coords"][FC.STATE]
         if not len(states):
             raise ValueError(f"{self.output.name}: Cannot write an empty state chunk")
         self._validate_chunk(payload, None)
-        offset = mdata.states_i0(counter=True)
         if offset is None:
             raise ValueError(
                 f"{self.output.name}: State interval reduction requires a chunk offset"
@@ -182,7 +184,12 @@ class _ResultsCountWriter:
             start += size
         return dict(intervals=intervals)
 
-    def _flush_statistics(self, algo: Algorithm, results: dict[str, Any]) -> None:
+    def _flush_statistics(
+        self,
+        algo: Algorithm,
+        results: dict[str, Any],
+        collected_results: Dict[str, Any],
+    ) -> None:
         """Write one complete interval after merging per-entity sufficient statistics."""
         engine = get_engine(error=False)
         if engine is None:
@@ -190,28 +197,26 @@ class _ResultsCountWriter:
                 f"{self.output.name}: File writing requires an active engine"
             )
 
-        # Retain every sufficient statistic until the interval is finalized.
-        payload = _merge_statistics(results["chunks"], variables=None)
+        chunks = results["chunks"]
+        payload = chunks[0].copy() if len(chunks) == 1 else _merge_statistics(chunks)
         payload["attrs"] = {
             name: value
             for name, value in payload["attrs"].items()
             if not name.startswith("__interval_")
         }
         payload["attrs"]["index"] = results["index"]
-        results["futures"].append(
-            self._submit_file(
-                engine,
-                algo,
-                self._get_fpath(payload["attrs"]),
-                payload,
-                results["write_nc_pars"],
-            )
+        self._write_file(
+            engine, algo, payload, results["write_nc_pars"], collected_results
         )
         results["index"] += 1
         results["chunks"] = []
 
     def _append_intervals(
-        self, algo: Algorithm, results: dict[str, Any], chunk: dict[str, Any]
+        self,
+        algo: Algorithm,
+        results: dict[str, Any],
+        chunk: dict[str, Any],
+        collected_results: Dict[str, Any],
     ) -> None:
         """Keep only the unfinished file's statistics, never its individual samples."""
         for interval in chunk["intervals"]:
@@ -232,7 +237,7 @@ class _ResultsCountWriter:
                 and results["chunks"][0]["attrs"]["__interval_key"]
                 != attrs["__interval_key"]
             ):
-                self._flush_statistics(algo, results)
+                self._flush_statistics(algo, results, collected_results)
             results["chunks"].append(interval)
 
             # Collapse compatible intervals to keep the buffered state minimal.
@@ -240,47 +245,56 @@ class _ResultsCountWriter:
                 results["chunks"] = [
                     _merge_statistics(results["chunks"], variables=None)
                 ]
+            if self._statistics_ready(results["chunks"][0]):
+                self._flush_statistics(algo, results, collected_results)
         if results["last"] and results["chunks"]:
-            self._flush_statistics(algo, results)
+            self._flush_statistics(algo, results, collected_results)
 
-    def _submit_file(
+    def _statistics_ready(self, payload: _Results) -> bool:
+        """Whether a reduced count interval has already reached its limit."""
+        return payload["attrs"]["n_states"] == self.n_states_per_file
+
+    def _write_file(
         self,
         engine: Engine,
         algo: Algorithm,
-        fpath: Path,
         payload: _Results,
         write_nc_pars: dict[str, Any],
-    ) -> Any:
-        """Submit one independent file using the concrete dataset serializer.
+        collected_results: Dict[str, Any],
+    ) -> None:
+        """Claim a unique run-local path and submit it in the shared write batch."""
+        fpath = self._get_fpath(payload["attrs"])
+        destination = fpath.resolve()
+        destinations = collected_results.setdefault("__output_interval_paths", set())
+        if destination in destinations:
+            raise ValueError(
+                f"{self.output.name}: Duplicate output destination '{destination}'"
+            )
+        destinations.add(destination)
 
-        Parameters
-        ----------
-        engine
-            Active execution engine receiving the file job.
-        algo
-            Executing algorithm supplying metadata and inherited verbosity.
-        fpath
-            Fully resolved destination path.
-        payload
-            Selected NumPy fields and copied file attributes.
-        write_nc_pars
-            Parent-owned NetCDF options.
+        # Draining the batch must not release paths already claimed in this run.
+        writes = collected_results.setdefault(_OUTPUT_WRITE_FUTURES, {})
+        writes[destination] = self.output._submit_file(
+            engine, algo, fpath, payload, write_nc_pars
+        )
+        if len(writes) >= engine.n_workers:
+            engine.await_results(list(writes.values()))
+            writes.clear()
 
-        Returns
-        -------
-        future
-            Engine-owned handle whose write failure must propagate at finalization.
-        """
-        return self.output._submit_file(engine, algo, fpath, payload, write_nc_pars)
-
-    def _flush(self, algo: Algorithm, results: dict[str, Any]) -> None:
+    def _flush(
+        self,
+        algo: Algorithm,
+        results: dict[str, Any],
+        collected_results: Dict[str, Any],
+    ) -> None:
         """Submit complete intervals and retain only their unfinished remainder."""
         engine = get_engine(error=False)
         if engine is None:
             raise RuntimeError(
                 f"{self.output.name}: File writing requires an active engine"
             )
-        payload = _combine_chunks(results["chunks"])
+        chunks = results["chunks"]
+        payload = chunks[0] if len(chunks) == 1 else _combine_chunks(chunks)
         n_states = len(payload["coords"][FC.STATE])
         start = 0
         while start < n_states:
@@ -294,127 +308,102 @@ class _ResultsCountWriter:
                 break
 
             # Keep each submitted file independent of the retained run buffer.
-            selected = _select_states(payload, start, start + size)
+            selected = _select_states(
+                payload, start, start + size, copy=size < n_states
+            )
             selected["attrs"].update(index=results["index"], n_states=size)
             self._file_attrs(selected)
-            results["futures"].append(
-                self._submit_file(
-                    engine,
-                    algo,
-                    self._get_fpath(selected["attrs"]),
-                    selected,
-                    results["write_nc_pars"],
-                )
+            self._write_file(
+                engine, algo, selected, results["write_nc_pars"], collected_results
             )
             results["index"] += 1
             start += size
         results["chunks"] = (
-            [_select_states(payload, start, n_states)] if start < n_states else []
+            [_select_states(payload, start, n_states, copy=True)]
+            if start < n_states
+            else []
         )
 
-    def collect_results(
+    def collect_states(
         self,
         algo: Algorithm,
         n_chunks_states: int,
-        n_chunks_targets: int,
-        new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
+        index: int,
+        chunk: Any,
         collected_results: Dict[str, Any],
     ) -> None:
-        """Buffer complete state slabs and submit every ready file interval.
-
-        Parameters
-        ----------
-        algo
-            Executing algorithm and metadata.
-        n_chunks_states
-            Total state chunks; the last flushes the remaining samples.
-        n_chunks_targets
-            Total target chunks, already unified by point writers.
-        new_chunk_results
-            Pending slabs under this writer's private result key.
-        collected_results
-            Run-local buffers, futures and interval indices, updated in place.
-
-        Raises
-        ------
-        ValueError
-            If a state chunk is empty or arrives out of order.
-        """
-        chunks = new_chunk_results.pop(self._result_key, Dict())
+        """Buffer one ordered state slab and submit each completed interval."""
         results = collected_results.setdefault(
-            self._result_key,
+            self._buffer_key,
             dict(
                 chunks=[],
                 index=0,
                 next_chunk=0,
-                futures=[],
+                state_offset=0,
                 last=False,
                 last_state=None,
                 write_nc_pars=collected_results[self.output.var("write_nc_pars")],
             ),
         )
-        for key, chunk in chunks.items():
-            expected = (results["next_chunk"], 0)
-            if key != expected:
-                raise ValueError(
-                    f"{self.output.name}: Unexpected chunk {key}, expected {expected}"
-                )
-            if "intervals" in chunk:
-                results["next_chunk"] += 1
-                results["last"] = results["next_chunk"] == n_chunks_states
-                self._append_intervals(algo, results, chunk)
-                continue
-            states = chunk["coords"][FC.STATE]
+        expected = results["next_chunk"]
+        if index != expected or index >= n_chunks_states:
+            raise ValueError(
+                f"{self.output.name}: Unexpected state chunk {index}, expected {expected}"
+            )
+        results["next_chunk"] += 1
+        results["last"] = results["next_chunk"] == n_chunks_states
+        if "intervals" in chunk:
+            self._append_intervals(algo, results, chunk, collected_results)
+            results["state_offset"] += sum(
+                interval["attrs"]["__interval_n_states"]
+                for interval in chunk["intervals"]
+            )
+        else:
+            payload: _Results = chunk
+            states = payload["coords"][FC.STATE]
             if not len(states):
                 raise ValueError(
                     f"{self.output.name}: Cannot write an empty state chunk"
                 )
-            self._validate_chunk(chunk, results["last_state"])
+            self._validate_chunk(payload, results["last_state"])
             results["last_state"] = states[-1]
-            results["chunks"].append(chunk)
-            results["next_chunk"] += 1
-            results["last"] = results["next_chunk"] == n_chunks_states
+            results["state_offset"] += len(states)
+            results["chunks"].append(payload)
             if self._ready(results["chunks"]) or results["last"]:
-                self._flush(algo, results)
+                self._flush(algo, results, collected_results)
 
     def finalize_results(
         self,
         n_chunks_states: int,
         collected_results: Dict[str, Any],
     ) -> None:
-        """Await all file jobs and remove the private writer buffer.
+        """Complete pending files, validate slabs and remove the writer buffer.
 
         Parameters
         ----------
         n_chunks_states
             Expected number of complete state slabs.
         collected_results
-            Shared results; unrelated outputs are left unchanged.
+            Run-local writer buffers and pending file jobs.
 
         Raises
         ------
         ValueError
             If not all expected state slabs were received.
-        RuntimeError
-            If no engine is active to await writes.
-
-        Notes
-        -----
-        Worker write exceptions propagate when submitted futures are awaited.
         """
         collected_results.pop(self.output.var("write_nc_pars"))
-        results = collected_results.pop(self._result_key, None)
-        if results is not None:
-            if results["next_chunk"] != n_chunks_states:
-                raise ValueError(f"{self.output.name}: Missing result chunks")
-            engine = get_engine(error=False)
-            if engine is None:
-                raise RuntimeError(
-                    f"{self.output.name}: File writing requires an active engine"
-                )
-            engine.await_results(results["futures"])
-        elif n_chunks_states:
+        results = collected_results.pop(self._buffer_key, None)
+        if n_chunks_states and (
+            results is None or results["next_chunk"] != n_chunks_states
+        ):
             raise ValueError(f"{self.output.name}: Missing result chunks")
+        writes = collected_results.get(_OUTPUT_WRITE_FUTURES)
+        if writes:
+            engine = get_engine()
+            assert engine is not None
+            engine.await_results(list(writes.values()))
+        collected_results.pop(_OUTPUT_WRITE_FUTURES, None)
+        collected_results.pop("__output_interval_paths", None)
 
 
 class _ResultsPeriodWriter(_ResultsCountWriter):
@@ -492,6 +481,10 @@ class _ResultsPeriodWriter(_ResultsCountWriter):
     def _interval_key(self, first: np.generic, offset: int) -> str:
         """Identify a calendar interval by its exclusive upper boundary."""
         return str(self._next_period(first))
+
+    def _statistics_ready(self, payload: _Results) -> bool:
+        """A calendar interval closes only on a later period or the last slab."""
+        return False
 
     def _ready(self, chunks: list[_Results]) -> bool:
         """Check whether buffered states have crossed a calendar boundary."""

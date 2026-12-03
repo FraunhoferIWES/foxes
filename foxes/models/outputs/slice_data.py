@@ -11,7 +11,6 @@ from pandas import Index
 import foxes.constants as FC
 import foxes.variables as FV
 from foxes.core import Output
-from foxes.core.engine import get_engine
 from foxes.utils import Dict, write_nc
 
 from . import grids
@@ -24,19 +23,24 @@ from ._aggregation import (
 )
 from ._result_data import _combine_chunks as _combine_result_chunks
 from ._units import _set_units
+from .point_results import PointResultsOutput
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from xarray import Dataset
 
-    from foxes.core import Algorithm, FData, MData, Model, PointDataModelList, TData
+    from foxes.core import Algorithm, FData, MData, TData
     from foxes.core.model import LoadedData
 
 
-class SliceData(Output):
+class SliceData(PointResultsOutput):
     """Collect configured point slices and optionally reduce their state axis.
 
     This numerical output owns slice formatting independently of rendering.
     Flow plots and animations specialize this contract.
+    Vertical grids are matched in the projected frame with a roundoff
+    tolerance based on the magnitude of the world coordinates.
 
     Configure all slice decisions without creating grids or result arrays.
 
@@ -127,24 +131,23 @@ class SliceData(Output):
         # Scientific dependencies and grids are deferred to normal initialization.
         fields = [FV.WS] if variables is None else list(variables)
         super().__init__(
-            mdata_variables=None,
-            fdata_variables=None,
-            tdata_variables=None,
+            variables=fields,
+            aggregate_states=aggregate_states or reduction == "mean",
             **kwargs,
         )
+        self._mdata_variables = None
+        self._fdata_variables = None
         self.plane = plane
-        self.variables = variables
+        self.variables = fields
         self.chunk = chunk
         self.states_sel = states_sel
         self.states_isel = states_isel
         self.grid_pars = grid_pars
         self.ambient = ambient
-        self._point_models: PointDataModelList | None = None
-        self._chunk_size_points: int | None = None
         self.fields = tuple(fields)
         if not isinstance(aggregate_states, bool):
             raise ValueError(f"{self.name}: aggregate_states must be a boolean")
-        self.aggregate_states = aggregate_states
+        self._normalize_states = aggregate_states
         self.reduction = "mean" if aggregate_states else reduction
         self.data_format = data_format
         self.normalize = {} if normalize is None else dict(normalize)
@@ -162,6 +165,11 @@ class SliceData(Output):
     def get_result_key(self, result_name: str) -> str:
         default = self.result_name if result_name == "result" else self.var(result_name)
         return self._result_name_map.get(result_name, default)
+
+    @property
+    def _calc_points_ambient(self) -> bool:
+        """Use the slice's ambient setting when it supplies the grid."""
+        return self.ambient
 
     def get_initial_collected_results(
         self,
@@ -228,13 +236,7 @@ class SliceData(Output):
         verbosity
             Lifecycle verbosity.
         """
-        # Refresh the limit for reused outputs before workers see the model.
-        if self.running:
-            raise ValueError(f"{self.name}: Cannot set_running while running")
-        engine = get_engine(error=False)
-        self._chunk_size_points = None if engine is None else engine.chunk_size_points
-        if self._chunk_size_points is not None and self._chunk_size_points <= 0:
-            raise ValueError(f"{self.name}: chunk_size_points must be positive")
+        # The base prepares shared point dependencies and the engine block limit.
         super().set_running(algo, data_stash, sel, verbosity)
 
         # Keep raw selections and unused input dictionaries out of worker models.
@@ -242,7 +244,6 @@ class SliceData(Output):
             key: vars(self).pop(key)
             for key in (
                 "chunk",
-                "variables",
                 "states_sel",
                 "states_isel",
                 "grid_pars",
@@ -315,12 +316,12 @@ class SliceData(Output):
         Returns
         -------
         loaded_data
-            Shared data containing grids, optional selection masks and state ranks.
+            Shared data containing optional selection masks and state ranks.
 
         Raises
         ------
         ValueError
-            If reduction, format, normalization or point configuration is invalid,
+            If reduction, format, normalization or state selection is invalid,
             or initialization is attempted while running.
         """
         # Reject unsupported output shapes before loading scientific dependencies.
@@ -342,21 +343,22 @@ class SliceData(Output):
         force: bool = False,
         verbosity: int = 0,
     ) -> None:
-        """Load grids and state ordering as engine-owned model data.
+        """Load state ordering and optional selection as model data.
 
         Parameters
         ----------
         algo
-            Algorithm supplying input state labels and farm geometry.
+            Algorithm supplying input state labels.
         loaded_data
-            Shared initialization data extended with a static point grid and
-            integer ``(FC.STATE,)`` ranks for the requested state order.
+            Shared data extended with integer ``(FC.STATE,)`` ranks and an
+            optional boolean selection mask. Grid coordinates are not loaded.
         force
             Overwrite previously loaded model data.
         verbosity
             Initialization verbosity.
         """
-        self._load_grid_data(algo, loaded_data, force, verbosity)
+        super().load_data(algo, loaded_data, force, verbosity)
+        self._load_state_selection(algo, loaded_data)
         states = np.asarray(algo.states.index())
         labels = self.states_sel
         if self.states_isel is not None:
@@ -396,43 +398,77 @@ class SliceData(Output):
         Returns
         -------
         chunk_results
-            Shared mapping extended under this output's private slice-chunk key.
-            Supplied target data is cached under ``FC.SLICE_RESULTS``. State-
-            resolved results retain fields and state ranks; means contain
-            weighted sums of shape ``(1, n_points)`` and no per-state fields.
+            Shared point payload under the aggregation-specific public key.
+            Only slice ordering, selections and farm overlays use private
+            metadata. Means retain sufficient statistics unless a partial
+            selection requires shared state histories.
         """
-        results = self._collect_chunk(
-            algo, mdata, fdata, tdata, model_results, chunk_results
+        # Point fields are collected under the same aggregation key as siblings.
+        if tdata is None and chunk_results is None:
+            prepared = self._prepare_farm_point_data(algo, mdata, fdata, (self,))
+            if prepared is not None:
+                return prepared
+        key = (mdata.chunki_states, mdata.chunki_points)
+        results = Output.calculate(
+            self, algo, mdata, fdata, tdata, model_results, chunk_results
         )
-        if self._result_key in results and results[self._result_key] is not None:
-            ranks = mdata[self._order_key]
-            selection = None if self._selection is None else mdata[self._selection]
-            payload = results[self._result_key]
-            ranks = ranks if selection is None else ranks[selection]
-            if self.reduction == "mean":
-                state_indices = (
-                    tuple(range(len(mdata[FC.STATE])))
-                    if selection is None
-                    else tuple(np.flatnonzero(selection))
+        if not any(c is None or c == key or c == key[0] for c in self.chunks):
+            return results
+        targets = self._get_point_data(algo, mdata, fdata, tdata)
+        payload = PointResultsOutput._collect_chunk(
+            self,
+            mdata,
+            targets,
+            {},
+            results.get(self._results_key),
+            reduce_states=self._selection is None,
+            variables=list(self._required_variables()),
+        )
+
+        # Only ordering, selections and farm overlays are private to the slice.
+        points = np.broadcast_to(
+            targets[FC.TARGETS],
+            (mdata.n_states, targets.n_targets, targets.n_tpoints, 3),
+        )
+        if self.reduction == "mean" and not np.allclose(
+            points, points[:1], rtol=0, atol=1e-10
+        ):
+            raise ValueError(f"{self.name}: Slice targets must be static across states")
+        if np.array_equal(points, np.broadcast_to(points[:1], points.shape)):
+            points = points[:1]
+        payload.setdefault("points", points)
+        metadata = dict(
+            states=mdata[FC.STATE],
+            order=mdata[self._order_key],
+            farm=self._collect_farm_data(fdata),
+            selection=None if self._selection is None else mdata[self._selection],
+        )
+        payload[self.var("slice_metadata")] = metadata
+        if (
+            self.reduction == "mean"
+            and not self._normalize_states
+            and "values" not in payload
+        ):
+            # Keep arithmetic direction sums alongside the circular point statistics.
+            weighted = payload.setdefault("arithmetic_values", {})
+            weights = targets[FV.WEIGHT]
+            for variable in self.fields:
+                if variable in payload["data_vars"] or variable in weighted:
+                    continue
+                weighted[variable] = np.sum(
+                    np.where(weights == 0, 0, targets[variable]) * weights,
+                    axis=0,
+                    keepdims=True,
                 )
-                self._reduce_mean_chunk(
-                    payload,
-                    ranks,
-                    results.get(FC.SLICE_RESULTS),
-                    state_indices,
-                )
-            else:
-                payload["order"] = ranks.copy()
+        results[self._results_key] = payload
         return results
 
     def _reduce_mean_chunk(
         self,
         payload: dict[str, Any],
         ranks: np.ndarray,
-        shared: dict[str, Any] | None,
-        state_indices: tuple[int, ...],
     ) -> None:
-        """Replace state frames with weighted point sums before worker transport.
+        """Reduce retained histories after applying this slice's state selection.
 
         Parameters
         ----------
@@ -443,10 +479,6 @@ class SliceData(Output):
         ranks
             Original input-state positions, used to select the first overlay
             and preserve requested state-label ordering.
-        shared
-            Shared raw chunk data used to reuse weighted field sums, if supplied.
-        state_indices
-            Input positions identifying the selected states in this chunk.
 
         Raises
         ------
@@ -456,7 +488,7 @@ class SliceData(Output):
         points = payload["points"]
         if not np.allclose(points, points[:1], rtol=0, atol=1e-10):
             raise ValueError(f"{self.name}: Slice targets must be static across states")
-        if self.aggregate_states:
+        if self._normalize_states:
             payload["statistics"] = _state_statistics(
                 dict(
                     coords={
@@ -473,22 +505,14 @@ class SliceData(Output):
             payload["values"] = {}
         else:
             weights = payload["values"][FV.WEIGHT]
-            cache = (
-                None
-                if shared is None
-                else shared.setdefault("mean_values", {}).setdefault(state_indices, {})
-            )
-            values = {}
-            for variable in self.fields:
-                if cache is not None and variable in cache:
-                    values[variable] = cache[variable]
-                    continue
-                values[variable] = np.sum(
-                    payload["values"][variable] * weights, axis=0, keepdims=True
+            payload["values"] = {
+                variable: np.sum(
+                    np.where(weights == 0, 0, payload["values"][variable]) * weights,
+                    axis=0,
+                    keepdims=True,
                 )
-                if cache is not None:
-                    cache[variable] = values[variable]
-            payload["values"] = values
+                for variable in self.fields
+            }
         first = int(np.argmin(ranks))
         payload["farm"] = {v: d[first : first + 1] for v, d in payload["farm"].items()}
         payload["points"] = points[:1]
@@ -515,10 +539,15 @@ class SliceData(Output):
         n_chunks_targets
             Total point chunks.
         collected_results
-            Run-local chunk buffers and formatting options consumed by this output.
+            Shared point chunks, retained for siblings, and private formatting
+            options consumed by this output.
         """
         # Assemble numerical slices in their configured state order.
-        chunks = collected_results.pop(self._result_key, {})
+        chunks = {
+            key: self._slice_chunk(chunk)
+            for key, chunk in collected_results.get(self._results_key, {}).items()
+            if self.var("slice_metadata") in chunk
+        }
         selected = self._selected_chunks(chunks, n_chunks_states, n_chunks_targets)
         if not selected:
             raise ValueError(f"{self.name}: No selected slice data")
@@ -560,7 +589,7 @@ class SliceData(Output):
             "points": np.concatenate([tile["points"] for tile in tiles], axis=1),
             "values": {},
         }
-        if self.aggregate_states:
+        if self._normalize_states:
             slab["statistics"] = _combine_result_chunks(
                 [tile["statistics"] for tile in tiles],
                 FC.POINT,
@@ -616,7 +645,7 @@ class SliceData(Output):
             order = np.concatenate([s["order"] for s in slabs])
             states = np.concatenate([s["states"] for s in slabs])[np.argsort(order)]
         attributes = {}
-        if self.aggregate_states:
+        if self._normalize_states:
             reduced = _finish(
                 _finish_states(_merge_statistics([s["statistics"] for s in slabs])),
                 list(self.fields),
@@ -636,29 +665,33 @@ class SliceData(Output):
             "attrs": attributes,
         }
 
-    def _grid_data(self, payload: dict[str, Any]) -> tuple[Any, Any, Any, np.ndarray]:
-        """Recover rectangular plane coordinates from actual supplied targets.
+    def _grid_data(
+        self, payload: dict[str, Any], positions: Sequence[float] | None = None
+    ) -> tuple[tuple[Any, Any, Any, np.ndarray], np.ndarray]:
+        """Recover rectangular grid coordinates and point order from supplied targets.
 
         Parameters
         ----------
         payload
             Selected points with shape ``(state, point, 3)``.
+        positions
+            Configured normal coordinates for parallel planes in metres, or
+            ``None`` to infer the normal coordinate of a single plane.
 
         Returns
         -------
-        x
-            Projected x coordinates, scalar when normal to the selected plane.
-        y
-            Projected y coordinates, scalar when normal to the selected plane.
-        z
-            Projected z coordinates, scalar when normal to the selected plane.
-        points
-            First state row in original world-coordinate target order.
+        grid
+            Projected x, y and z coordinates in metres and the first state row
+            in original target order. The normal coordinate is scalar for a
+            single plane and an ascending vector for parallel planes.
+        order
+            Point indices sorted by normal axis, then the two in-plane axes.
 
         Raises
         ------
         ValueError
-            If targets move across states or do not form one rectangular plane.
+            If targets move, do not form a common rectangular grid, or do not
+            match the configured plane positions.
         """
         points = payload["points"]
         if not np.allclose(points, points[:1], rtol=0, atol=1e-10):
@@ -667,18 +700,61 @@ class SliceData(Output):
         projected = grids.project_points(
             points, self.plane, self._grid_options.get("x_direction", 270)
         )
-        axes = [np.unique(np.round(projected[:, i], 10)) for i in range(3)]
-        active = {"xy": (0, 1, 2), "xz": (0, 2, 1), "yz": (1, 2, 0)}[self.plane]
-        a, b, c = active
-        if (
-            len(axes[c]) != 1
-            or len(axes[a]) * len(axes[b]) != len(points)
-            or len(np.unique(np.round(projected[:, (a, b)], 10), axis=0)) != len(points)
-        ):
-            raise ValueError(
-                f"{self.name}: Targets do not form a rectangular {self.plane} plane"
+        a, b = ("xyz".index(axis) for axis in self.plane)
+        c = 3 - a - b
+        error = (
+            f"{self.name}: Targets do not form a common rectangular {self.plane} grid"
+        )
+        if not len(points) or not np.all(np.isfinite(projected)):
+            raise ValueError(error)
+        # A horizontal projection can differ by a few ulps of the world coordinates.
+        tolerance = max(
+            1.0e-10, 4 * np.finfo(float).eps * np.max(np.abs(points[:, :2]), initial=0)
+        )
+        axes, ranks = [], []
+        for i, coordinates in enumerate(projected.T):
+            if self.plane == "xy" or i == 2:
+                axis, rank = np.unique(np.round(coordinates, 10), return_inverse=True)
+            else:
+                indices = np.argsort(coordinates)
+                ordered = coordinates[indices]
+                starts = np.r_[True, np.diff(ordered) > tolerance]
+                groups = np.cumsum(starts) - 1
+                axis = ordered[starts]
+                if not np.all(ordered - axis[groups] <= tolerance):
+                    raise ValueError(error)
+                axis = np.round(axis, 10)
+                rank = np.empty_like(indices)
+                rank[indices] = groups
+            axes.append(axis)
+            ranks.append(rank)
+
+        shape = (len(axes[c]), len(axes[a]), len(axes[b]))
+        if np.prod(shape) != len(points):
+            raise ValueError(error)
+        cells = np.ravel_multi_index((ranks[c], ranks[a], ranks[b]), shape)
+        order = np.argsort(cells)
+        if np.any(np.diff(cells[order]) == 0):
+            raise ValueError(error)
+        if positions is None:
+            if shape[0] != 1:
+                raise ValueError(error)
+            normal = axes[c][0]
+        else:
+            expected = np.sort(positions)
+            matches = (
+                np.array_equal(axes[c], np.round(expected, 10))
+                if self.plane == "xy"
+                else shape[0] == len(expected)
+                and np.allclose(axes[c], expected, rtol=0, atol=tolerance)
             )
-        return tuple(axes[i] if i != c else axes[i][0] for i in range(3)) + (points,)
+            if not matches:
+                raise ValueError(
+                    f"{self.name}: Target planes do not match configured {'xyz'[c]} positions"
+                )
+            normal = expected
+        axes[c] = normal
+        return (axes[0], axes[1], axes[2], points), order
 
     def format_payload(
         self,
@@ -704,7 +780,8 @@ class SliceData(Output):
             over states when configured. If requested, append state labels and
             then static grid metadata in a tuple. Write ``to_file`` when set.
         """
-        result = self._format_data(payload, collected_results)
+        grid, order = self._grid_data(payload)
+        result = self._format_data(payload, collected_results, grid[:3], order)
         if self.to_file is not None:
             self._write_data(
                 result, algo.verbosity, collected_results[self.var("write_pars")]
@@ -713,11 +790,15 @@ class SliceData(Output):
         if self.ret_states:
             returned.append(payload["states"])
         if self.ret_grid:
-            returned.append(self._grid_data(payload))
+            returned.append(grid)
         return returned[0] if len(returned) == 1 else tuple(returned)
 
     def _format_data(
-        self, payload: dict[str, Any], collected_results: Dict[str, Any]
+        self,
+        payload: dict[str, Any],
+        collected_results: Dict[str, Any],
+        coordinates: tuple[Any, ...],
+        order: np.ndarray,
     ) -> Any:
         """Format fields without writing intermediate plane datasets.
 
@@ -727,6 +808,10 @@ class SliceData(Output):
             Combined point fields, static coordinates and selected state labels.
         collected_results
             Run-local results containing private formatting options.
+        coordinates
+            Projected x, y and z coordinates for this plane, in metres.
+        order
+            Indices putting the selected plane's points in rectangular order.
 
         Returns
         -------
@@ -736,8 +821,7 @@ class SliceData(Output):
             retains it. Source coordinates and field arrays are not mutated.
         """
         # Select the actual point order and normalize independent coordinate copies.
-        grid = self._grid_data(payload)
-        positions = dict(zip("xyz", grid[:3]))
+        positions = dict(zip("xyz", coordinates))
         a_name, b_name = self.plane[0], self.plane[1]
         c_name = next(c for c in "xyz" if c not in self.plane)
         normalize = collected_results[self.var("normalize")]
@@ -745,7 +829,7 @@ class SliceData(Output):
         a = positions[a_name] / normalize.get(a_name, 1)
         b = positions[b_name] / normalize.get(b_name, 1)
         c = positions[c_name] / normalize.get(c_name, 1)
-        data = self._field_data(payload, collected_results)
+        data = self._field_data(payload, collected_results, order)
         if self.reduction == "mean":
             data = {v: d[0] for v, d in data.items()}
 
@@ -774,7 +858,10 @@ class SliceData(Output):
         return result
 
     def _field_data(
-        self, payload: dict[str, Any], collected_results: Dict[str, Any]
+        self,
+        payload: dict[str, Any],
+        collected_results: Dict[str, Any],
+        order: np.ndarray,
     ) -> dict[str, np.ndarray]:
         """Order supplied targets and apply configured field transforms.
 
@@ -784,6 +871,8 @@ class SliceData(Output):
             Combined point fields and coordinates in supplied target order.
         collected_results
             Run-local results containing private field scaling and clipping options.
+        order
+            Indices putting the selected points in rectangular plane order.
 
         Returns
         -------
@@ -791,15 +880,6 @@ class SliceData(Output):
             Selected ``(state, point)`` arrays in rectangular plane order, with
             configured field transforms applied to independent arrays.
         """
-        projected = grids.project_points(
-            payload["points"][0],
-            self.plane,
-            self._grid_options.get("x_direction", 270),
-        )
-        a, b = ("xyz".index(axis) for axis in self.plane)
-        order = np.lexsort(
-            (np.round(projected[:, b], 10), np.round(projected[:, a], 10))
-        )
         data = {v: payload["values"][v][:, order] for v in self.fields}
         return {
             v: np.clip(
@@ -893,14 +973,11 @@ class SliceData(Output):
                     f"{self.name}: variables must contain nonempty field names"
                 )
             self._grid_options = deepcopy(self.grid_pars or {})
-            self._result_key = self.var("slice_chunks")
-            self._grid_key = self.var("slice_points")
             self._selection_key = self.var("slice_selection")
-            self._chunk_size_points = None
 
             # Build scientific dependencies only during initialization.
             self._point_models, self._point_parameters = algo._collect_point_models(
-                ambient=self.ambient
+                ambient=self._calc_points_ambient
             )
         return super().initialize(algo, loaded_data, force, verbosity)
 
@@ -947,39 +1024,8 @@ class SliceData(Output):
             )
         return selections
 
-    def _load_grid_data(
-        self,
-        algo: Algorithm,
-        loaded_data: LoadedData,
-        force: bool = False,
-        verbosity: int = 0,
-    ) -> None:
-        """Load shared grid coordinates and a partial state-selection variable.
-
-        Parameters
-        ----------
-        algo
-            Algorithm supplying all turbine positions and hub heights.
-        loaded_data
-            Initialization mapping extended with static points in ``extra_data``
-            and, when needed, a boolean ``(FC.STATE,)`` selection in ``data_vars``.
-        force
-            Overwrite previously loaded model data.
-        verbosity
-            Initialization verbosity.
-        """
-        from . import grids
-        from ._point_calculation import farm_bounds
-
-        super().load_data(algo, loaded_data, force, verbosity)
-        bounds = farm_bounds(algo, self.name)
-        grid_pars = deepcopy(self.grid_pars or {})
-        if grid_pars.get("n_img_points") is None:
-            grid_pars.setdefault("resolution", 100.0)
-        points = getattr(grids, f"get_grid_{self.plane}")(bounds, **grid_pars)[-1]
-        points.setflags(write=False)
-        loaded_data["extra_data"][self._grid_key] = points
-
+    def _load_state_selection(self, algo: Algorithm, loaded_data: LoadedData) -> None:
+        """Store a partial state selection as a state-aligned boolean mask."""
         # Partial selections follow the state dimension and are sliced by engines.
         states = Index(algo.states.index())
         selection = None
@@ -1000,13 +1046,13 @@ class SliceData(Output):
             self._selection = self._selection_key
             loaded_data["data_vars"][self._selection_key] = ((FC.STATE,), selection)
 
-    def get_calc_points(self, algo: Algorithm) -> np.ndarray | None:
-        """Return the static flow grid used by ``calc_outputs``.
+    def get_calc_points(self, algo: Algorithm) -> np.ndarray:
+        """Build the static flow grid for a run without supplied targets.
 
         Parameters
         ----------
         algo
-            Initialized algorithm owning the grid in loaded extra data.
+            Initialized algorithm supplying turbine positions and hub heights.
 
         Returns
         -------
@@ -1016,177 +1062,92 @@ class SliceData(Output):
         Raises
         ------
         ValueError
-            If the output has not been initialized or is currently running.
+            If the output is uninitialized or running, or farm geometry is missing.
         """
         if not self.initialized or self.running:
             raise ValueError(
                 f"{self.name}: Calculation points require an initialized, "
                 "non-running output"
             )
-        return algo.loaded_data["extra_data"][self._grid_key]
+        from ._point_calculation import farm_bounds
 
-    def sub_models(self) -> list[Model]:
-        """Return point models participating in the normal model lifecycle.
+        bounds = farm_bounds(algo, self.name)
+        grid_pars = dict(self._grid_options)
+        if grid_pars.get("n_img_points") is None:
+            grid_pars.setdefault("resolution", 100.0)
+        points = getattr(grids, f"get_grid_{self.plane}")(bounds, **grid_pars)[-1]
+        points.setflags(write=False)
+        return points
 
-        Returns
-        -------
-        models
-            The initialized point-model chain, if present.
-        """
-        # Propagate initialization and running state to scientific dependencies.
-        return [] if self._point_models is None else [self._point_models]
-
-    def _collect_chunk(
-        self,
-        algo: Algorithm,
-        mdata: MData,
-        fdata: FData,
-        tdata: TData | None,
-        model_results: Any,
-        chunk_results: Dict[str, Any] | None = None,
-    ) -> Dict[str, Any]:
-        """Collect supplied targets or evaluate shared-grid blocks for one chunk.
-
-        Parameters
-        ----------
-        algo
-            Running farm algorithm.
-        mdata
-            Complete chunk model data in prepared farm order.
-        fdata
-            Complete chunk farm data in farm order.
-        tdata
-            Existing target coordinates and fields, or ``None`` for a farm run.
-        model_results
-            Scientific calculation returns, unused here.
-        chunk_results
-            Shared output payload mapping to extend.
-
-        Returns
-        -------
-        chunk_results
-            Mapping containing this output's private payload and, for supplied
-            targets, shared slice data under ``FC.SLICE_RESULTS``.
-
-        Raises
-        ------
-        KeyError
-            If a required target field or shared grid is unavailable.
-        """
-        # Leave other outputs untouched and skip unselected chunk tasks.
-        results = super().calculate(
-            algo, mdata, fdata, tdata, model_results, chunk_results
-        )
-        key = (mdata.chunki_states, mdata.chunki_points)
-        if not any(c is None or c == key or c == key[0] for c in self.chunks):
-            return results
-        selection = None if self._selection is None else mdata[self._selection]
+    def _slice_chunk(self, chunk: dict[str, Any]) -> dict[str, Any] | None:
+        """Borrow shared point fields in the shape required by slice formatters."""
+        # Apply slice-specific state selection only to a private view of the payload.
+        metadata = chunk[self.var("slice_metadata")]
+        selection = metadata["selection"]
         if selection is not None and not np.any(selection):
-            results[self._result_key] = None
-            return results
-
-        # Reuse target arrays and matching weighted means from sibling outputs.
-        if tdata is None:
-            points, values = self._calculate_grid(algo, mdata, fdata)
-            payload = self._create_chunk_payload(mdata, fdata, points, values)
-        else:
-            payload = self._collect_shared_targets(mdata, fdata, tdata, results)
-
-        # Reuse selected arrays for outputs with the same state mask.
-        if selection is not None and not np.all(selection):
-            if tdata is None:
-                payload = self._select_chunk_states(payload, selection)
-            else:
-                payload = self._select_shared_states(
-                    payload, selection, results[FC.SLICE_RESULTS]
+            return None
+        points = chunk["points"].reshape(chunk["points"].shape[0], -1, 3)
+        payload = {
+            **{key: metadata[key] for key in ("states", "farm", "order")},
+            "points": points,
+        }
+        if "values" in chunk:
+            n_states = len(chunk["states"])
+            payload["values"] = {}
+            for variable in self._required_variables():
+                array = chunk["values"][variable]
+                dims = chunk["dims"][variable]
+                shape = tuple(
+                    array.shape[dims.index(d)] if d in dims else 1
+                    for d in (FC.STATE, FC.TARGET, FC.TPOINT)
                 )
-        results[self._result_key] = payload
-        return results
+                payload["values"][variable] = np.broadcast_to(
+                    array.reshape(shape),
+                    (n_states, len(chunk["targets"]), len(chunk["tpoints"])),
+                ).reshape(n_states, -1)
+            if selection is not None and not np.all(selection):
+                payload = self._select_chunk_states(payload, selection)
+                payload["order"] = metadata["order"][selection]
+            if self.reduction == "mean":
+                self._reduce_mean_chunk(payload, payload["order"])
+            return payload
 
-    def _create_chunk_payload(
-        self,
-        mdata: MData,
-        fdata: FData,
-        points: np.ndarray,
-        values: dict[str, np.ndarray],
-    ) -> dict[str, Any]:
-        """Create a private chunk payload for output-generated points."""
-        # Keep generated coordinates and values together in this output's payload.
-        return {
-            "states": mdata[FC.STATE].copy(),
-            "farm": self._collect_farm_data(fdata),
-            "points": points,
-            "values": values,
-        }
-
-    def _collect_shared_targets(
-        self,
-        mdata: MData,
-        fdata: FData,
-        tdata: TData,
-        results: Dict[str, Any],
-    ) -> dict[str, Any]:
-        """Reuse raw target arrays collected by sibling slice outputs."""
-        # Build the shared source arrays only once for this target object.
-        shared = results.get(FC.SLICE_RESULTS)
-        if shared is None:
-            shared = self._create_shared_targets(mdata, tdata)
-            results[FC.SLICE_RESULTS] = shared
-        elif (
-            not isinstance(shared, dict)
-            or shared.get("source_id") != id(tdata)
-            or not np.array_equal(shared["states"], mdata[FC.STATE])
-        ):
-            raise ValueError(
-                f"{self.name}: Shared slice data requires identical target and "
-                "state chunks"
-            )
-
-        # Extend shared arrays with this output's additional requirements.
-        self._extend_shared_targets(mdata, fdata, tdata, shared)
-
-        # Keep output-specific mappings separate while borrowing shared arrays.
-        return {
-            "states": shared["states"],
-            "farm": {
-                v: shared["farm"][v]
-                for v in self._farm_variables()
-                if v in shared["farm"]
-            },
-            "points": shared["points"],
-            "values": {v: shared["values"][v] for v in self._required_variables()},
-        }
-
-    def _create_shared_targets(self, mdata: MData, tdata: TData) -> dict[str, Any]:
-        """Create shared coordinates and target fields for one chunk."""
-        # Retain one copied source for later sibling outputs.
-        points, values = self._collect_targets(mdata, tdata)
-        return {
-            "source_id": id(tdata),
-            "states": mdata[FC.STATE].copy(),
-            "farm": {},
-            "points": points,
-            "values": values,
-        }
-
-    def _extend_shared_targets(
-        self,
-        mdata: MData,
-        fdata: FData,
-        tdata: TData,
-        shared: dict[str, Any],
-    ) -> None:
-        """Add target fields and farm overlays missing from shared chunk data."""
-        # Collect only target fields that earlier outputs did not already copy.
-        missing = tuple(
-            v for v in self._required_variables() if v not in shared["values"]
+        # Reduced chunks already contain the collector's sufficient statistics.
+        ranks = metadata["order"]
+        first = int(np.argmin(ranks))
+        payload.update(
+            states=metadata["states"] if self.ret_states else np.array(["mean"]),
+            points=points[:1],
+            farm={v: d[first : first + 1] for v, d in metadata["farm"].items()},
+            order=ranks if self.ret_states else np.empty(0, dtype=int),
+            first_rank=int(ranks[first]),
+            values={},
         )
-        if missing:
-            _, additions = self._collect_targets(
-                mdata, tdata, variables=missing, include_points=False
+        if self._normalize_states:
+            statistics = self._select_statistic_fields(
+                {
+                    "coords": chunk["coords"],
+                    "data_vars": chunk["data_vars"],
+                    "attrs": chunk["attrs"],
+                }
             )
-            shared["values"].update(additions)
-        self._extend_farm_data(shared["farm"], fdata)
+            payload["statistics"] = dict(
+                coords={FC.POINT: np.arange(points.shape[1])},
+                data_vars={
+                    v: ((FC.POINT,), d.reshape(-1))
+                    for v, (_, d) in statistics["data_vars"].items()
+                    if v not in (FV.X, FV.Y, FV.H)
+                },
+                attrs=statistics["attrs"],
+            )
+        else:
+            payload["values"] = {
+                v: chunk["data_vars"][v][1].reshape(1, -1)
+                if v in chunk["data_vars"]
+                else chunk["arithmetic_values"][v].reshape(1, -1)
+                for v in self.fields
+            }
+        return payload
 
     def _collect_farm_data(self, fdata: FData) -> dict[str, np.ndarray]:
         """Copy configured farm overlays into an output chunk."""
@@ -1211,43 +1172,6 @@ class SliceData(Output):
             "values": {v: d[selection] for v, d in payload["values"].items()},
         }
 
-    def _select_shared_states(
-        self,
-        payload: dict[str, Any],
-        selection: np.ndarray,
-        shared: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Share selected arrays across outputs with an identical state mask."""
-        # Cache one selected array set per source-state index tuple.
-        indices = tuple(np.flatnonzero(selection))
-        selected = shared.setdefault("selected", {}).get(indices)
-        if selected is None:
-            selected = {
-                "states": payload["states"][selection],
-                "farm": {},
-                "points": (
-                    payload["points"]
-                    if payload["points"].shape[0] == 1
-                    else payload["points"][selection]
-                ),
-                "values": {},
-            }
-            shared["selected"][indices] = selected
-
-        # Extend cached field mappings when siblings request additional variables.
-        for key in ("farm", "values"):
-            for variable, data in payload[key].items():
-                if variable not in selected[key]:
-                    selected[key][variable] = data[selection]
-
-        # Keep each output's mapping mutable without copying numerical arrays.
-        return {
-            "states": selected["states"],
-            "farm": selected["farm"].copy(),
-            "points": selected["points"],
-            "values": selected["values"].copy(),
-        }
-
     def _extend_farm_data(self, farm: dict[str, np.ndarray], fdata: FData) -> None:
         """Add farm overlays requested by the current output to shared data."""
         # Keep a single broadcast copy for each farm overlay.
@@ -1258,143 +1182,6 @@ class SliceData(Output):
                 farm[variable] = np.broadcast_to(
                     fdata[variable], (fdata.n_states, fdata.n_turbines)
                 ).copy()
-
-    def _collect_targets(
-        self,
-        mdata: MData,
-        tdata: TData,
-        variables: tuple[str, ...] | None = None,
-        include_points: bool = True,
-    ) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
-        """Copy supplied coordinates and fields in target/target-point order.
-
-        Parameters
-        ----------
-        mdata
-            Metadata defining the current state count.
-        tdata
-            Supplied target data, read without mutation.
-        variables
-            Fields to copy; ``None`` selects this output's required fields.
-        include_points
-            Whether to copy coordinates along with fields.
-
-        Returns
-        -------
-        points
-            Flattened coordinates, with a singleton state axis when static, or
-            ``None`` when only missing fields are collected.
-        values
-            Required fields as copied ``(state, target * tpoint)`` arrays.
-
-        Raises
-        ------
-        KeyError
-            If a required scientific point field is absent.
-        """
-        # Expand broadcast axes before flattening target/target-point dimensions.
-        shape = (mdata.n_states, tdata.n_targets, tdata.n_tpoints)
-        points = None
-        if include_points:
-            points = np.broadcast_to(tdata[FC.TARGETS], (*shape, 3))
-            if np.array_equal(points, np.broadcast_to(points[:1], points.shape)):
-                points = points[:1]
-        values = {}
-        for variable in self._required_variables() if variables is None else variables:
-            if variable not in tdata:
-                raise KeyError(f"{self.name}: Missing target field '{variable}'")
-            values[variable] = (
-                np.broadcast_to(tdata[variable], shape).reshape(shape[0], -1).copy()
-            )
-        if points is not None:
-            points = points.reshape(points.shape[0], -1, 3).copy()
-        return points, values
-
-    def _calculate_grid(
-        self,
-        algo: Algorithm,
-        mdata: MData,
-        fdata: FData,
-    ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-        """Evaluate loaded grid points in bounded private target containers.
-
-        Parameters
-        ----------
-        algo
-            Running algorithm supplying scientific point-model context.
-        mdata
-            Chunk metadata and shared grid coordinates in ``extra_data``.
-        fdata
-            Farm-ordered scientific inputs, borrowed without mutation.
-
-        Returns
-        -------
-        points
-            Shared static coordinates with shape ``(1, point, 3)``.
-        values
-            Required field arrays with shape ``(state, point)``.
-
-        Raises
-        ------
-        RuntimeError
-            If scientific point dependencies were not initialized.
-        """
-        from ._point_calculation import point_blocks
-
-        # Keep shared extra-data arrays out of expensive deep copies.
-        if self._point_models is None:
-            raise RuntimeError(f"{self.name}: Initialize output before calculating")
-        points = mdata.extra_data[self._grid_key]
-        variables = self._required_variables()
-        blocks: dict[str, list[np.ndarray]] = {v: [] for v in variables}
-
-        # Release each temporary target container before evaluating the next block.
-        for target_data in point_blocks(
-            algo,
-            mdata,
-            fdata,
-            points,
-            self._point_models,
-            self._point_parameters,
-            self._chunk_size_points,
-        ):
-            for variable in variables:
-                blocks[variable].append(target_data[variable][:, :, 0].copy())
-        return (
-            points[None, :, :],
-            {v: np.concatenate(parts, axis=1) for v, parts in blocks.items()},
-        )
-
-    def collect_results(
-        self,
-        algo: Algorithm,
-        n_chunks_states: int,
-        n_chunks_targets: int,
-        new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
-        collected_results: Dict[str, Any],
-    ) -> None:
-        """Buffer private chunk payloads without rendering or writing.
-
-        Parameters
-        ----------
-        algo
-            Calculation algorithm; unused by buffering.
-        n_chunks_states
-            Number of state chunks.
-        n_chunks_targets
-            Number of target chunks.
-        new_chunk_results
-            Pending chunk payloads, including other outputs.
-        collected_results
-            Run-local buffers, keyed by this output's private result name.
-        """
-        # Discard the temporary shared cache after output payloads hold its arrays.
-        new_chunk_results.pop(FC.SLICE_RESULTS, None)
-
-        # Keep all run-local aggregation outside model instances.
-        collected_results.setdefault(self._result_key, {}).update(
-            new_chunk_results.pop(self._result_key, {})
-        )
 
     def _selected_chunks(
         self,

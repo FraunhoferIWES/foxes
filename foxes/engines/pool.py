@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-import warnings
 from abc import abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -126,20 +125,6 @@ class PoolEngine(Engine):
             self._shutdown_pool()
         finally:
             super().__exit__(*exit_args)
-
-    def _drain_failed_tasks(self, futures: dict[Any, Any]) -> None:
-        """Finish outstanding workers before releasing their shared input storage."""
-        # Report secondary failures without replacing the original calculation error.
-        for key, future in futures.items():
-            try:
-                self.await_result(future)
-            except Exception as error:
-                warnings.warn(
-                    f"{self.name}: Pending chunk {key} also failed during cleanup: "
-                    f"{type(error).__name__}: {error}",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
 
     def map(
         self,

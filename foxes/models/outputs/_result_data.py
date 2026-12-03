@@ -108,7 +108,9 @@ def _combine_chunks(
     return dict(coords=coords, data_vars=data_vars, attrs=first["attrs"].copy())
 
 
-def _select_states(payload: _Results, start: int, stop: int) -> _Results:
+def _select_states(
+    payload: _Results, start: int, stop: int, *, copy: bool = False
+) -> _Results:
     """Select a half-open state interval from a result payload.
 
     Parameters
@@ -119,28 +121,37 @@ def _select_states(payload: _Results, start: int, stop: int) -> _Results:
         Inclusive state position.
     stop
         Exclusive state position.
+    copy
+        Give selected state arrays independent storage.
 
     Returns
     -------
     selected
-        Payload containing views of selected state arrays, shared static
-        coordinates and a shallow copy of the attributes.
+        Payload with selected state arrays, shared static coordinates and a
+        shallow copy of the attributes.
     """
-    # Slice each state-dependent array without modifying the full payload.
+
+    def select(values: np.ndarray, index: slice | tuple[slice, ...]) -> np.ndarray:
+        selected = values[index]
+        return selected.copy() if copy else selected
+
     return dict(
         coords={
-            name: values[start:stop] if name == FC.STATE else values
+            name: select(values, slice(start, stop)) if name == FC.STATE else values
             for name, values in payload["coords"].items()
         },
         data_vars={
             name: (
                 dims,
-                values[
+                select(
+                    values,
                     tuple(
                         slice(start, stop) if dim == FC.STATE else slice(None)
                         for dim in dims
-                    )
-                ],
+                    ),
+                )
+                if FC.STATE in dims
+                else values,
             )
             for name, (dims, values) in payload["data_vars"].items()
         },
@@ -196,7 +207,7 @@ def _create_dataset(
     if FV.WEIGHT in dataset and dataset[FV.WEIGHT].dims == (FC.STATE, FC.TURBINE):
         weights = dataset[FV.WEIGHT].to_numpy()
         if weights.shape[1] > 0 and np.all(weights == weights[:, :1]):
-            dataset[FV.WEIGHT] = ((FC.STATE,), weights[:, 0])
+            dataset[FV.WEIGHT] = ((FC.STATE,), weights[:, 0].copy())
     if FV.ORDER in dataset:
         dataset[FV.ORDER] = dataset[FV.ORDER].astype(config.dtype_int)
     return _set_units(dataset)

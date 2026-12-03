@@ -1,8 +1,9 @@
-"""Run each documented example once, directly in Python and in isolation."""
+"""Run documented examples directly in Python and in isolation."""
 
 import argparse
 from contextlib import contextmanager
 from copy import deepcopy
+import gc
 import importlib.util
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import yaml
 
 from foxes.config import config
 from foxes.config.conf import Config
+from foxes.core.output import _require_main_thread
 from foxes.utils import Dict
 import foxes.constants as FC
 
@@ -28,19 +30,41 @@ def example_dirs(root=ROOT):
     return sorted(path.parent for path in Path(root).glob("*/README.md"))
 
 
-def command(path, quick=False):
-    """Read exactly one explicit run-all command from an example's README."""
-    marker = "<!-- run-all-quick:" if quick else "<!-- run-all:"
+def _read_marker(path: Path, name: str, *, optional: bool = False) -> list[str]:
+    marker = f"<!-- {name}:"
     entries = [
         line.strip()[len(marker) : -3].strip()
-        for line in (Path(path) / "README.md").read_text().splitlines()
+        for line in (path / "README.md").read_text().splitlines()
         if line.strip().startswith(marker) and line.strip().endswith("-->")
     ]
-    if len(entries) != 1:
-        raise ValueError(
-            f"{path}: Expected exactly one {marker} command, got {len(entries)}"
-        )
+    if optional and not entries:
+        return []
+    if len(entries) != 1 or not entries[0]:
+        raise ValueError(f"{path}: Expected exactly one non-empty {name} marker")
     return shlex.split(entries[0])
+
+
+def command(path, quick=False):
+    """Read the selected command or normal-mode skip directive from the README."""
+    return _read_marker(Path(path), "run-all-quick" if quick else "run-all")
+
+
+def _normal_skip_reason(path: Path, args: list[str]) -> str | None:
+    if args[0] == "skip":
+        reason = " ".join(args[1:]).strip()
+        if not reason:
+            raise ValueError(f"{path}: Expected a reason after run-all: skip")
+        return reason
+
+    if args[0] == "foxes_windio" and importlib.util.find_spec("windIO") is None:
+        return "missing optional dependency windIO"
+
+    missing = [
+        pattern
+        for pattern in _read_marker(path, "run-all-requires", optional=True)
+        if not any(candidate.is_file() for candidate in path.glob(pattern))
+    ]
+    return f"missing {', '.join(missing)}" if missing else None
 
 
 def _load(path):
@@ -61,7 +85,8 @@ def _load(path):
 
 @contextmanager
 def isolated_example(path, nofig):
-    """Restore process state and remove all example-owned inputs and outputs."""
+    """Restore process and plotting state on the main thread after an example."""
+    _require_main_thread("Example runner")
     previous_dir = Path.cwd()
     previous_config = dict(config)
     previous_attributes = deepcopy(vars(config))
@@ -110,19 +135,46 @@ def isolated_example(path, nofig):
         dict.update(config, previous_config)
         vars(config).clear()
         vars(config).update(previous_attributes)
+        if not nofig:
+            # Closed GUI figures can contain cycles that a later worker would collect.
+            gc.collect()
 
 
-def run_example(path, nofig=False, quick=False, verbosity=0):
+def run_example(
+    path: str | Path, nofig: bool = False, quick: bool = False, verbosity: int = 0
+) -> int | None:
     """Execute one README-selected command without subprocesses or source artifacts.
 
     Quick mode uses bounded local inputs and local engines, including synthetic
     ICON/EWW data and an inlined WindIO document. Normal mode retains tutorial
-    input and engine defaults. Exceptions propagate with the example name.
-    Scripts receive ``-v 0`` by default; an explicit ``-v`` or ``--verbosity``
-    option takes precedence. The aggregate runner still prints one line per example.
+    input and engine defaults, but reports explicit skips, missing inputs, and
+    an absent optional ``windIO`` loader. Execution errors still propagate.
+
+    Parameters
+    ----------
+    path
+        Example directory containing the README command markers.
+    nofig
+        Suppress figure outputs without disabling numerical outputs.
+    quick
+        Use the bounded quick-mode command and inputs.
+    verbosity
+        Example output level when the README command omits ``-v`` or
+        ``--verbosity``. The runner always announces the run or skip.
+
+    Returns
+    -------
+    status
+        Zero after execution, or ``None`` after reporting a skip.
     """
     path = Path(path).resolve()
     args = command(path, quick)
+    if not quick:
+        reason = _normal_skip_reason(path, args)
+        if reason is not None:
+            print(f"Skipping example {path.name}: {reason}")
+            return None
+
     print(f"Example {path.name}: {' '.join(args)}")
     with isolated_example(path, nofig) as work:
         if quick:
@@ -174,20 +226,24 @@ def run_example(path, nofig=False, quick=False, verbosity=0):
 
 
 def run(args):
-    """Run each selected example exactly once, or list the selected names."""
+    """Run selected examples once, report skips, or list the selection."""
     selected = [
         path
         for path in example_dirs()
         if not any(key in path.name for key in args.exclude)
         and (args.include is None or any(key in path.name for key in args.include))
     ][args.step :]
+    n_skipped = 0
     for path in selected:
         if args.dry or args.Dry:
             print(path.name if args.Dry else path)
         else:
-            run_example(path, args.nofig, args.quick, args.verbosity)
+            result = run_example(path, args.nofig, args.quick, args.verbosity)
+            if result is None:
+                n_skipped += 1
     if not (args.dry or args.Dry):
-        print(f"Examples OK: {len(selected)} run once each.")
+        summary = f"Examples OK: {len(selected) - n_skipped} run once each."
+        print(f"{summary} {n_skipped} skipped." if n_skipped else summary)
 
 
 def parse_args(argv=None):

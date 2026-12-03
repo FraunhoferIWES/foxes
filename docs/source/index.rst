@@ -2,18 +2,13 @@
 .. image:: ../../Logo_FOXES.svg
     :align: center
 
-.. versionchanged:: 1.10.0
-    Major change in the handling of output generation, now chunking is
-    supported and the full `farm_results` object is no longer a requirement.
-    New `calc_outputs` function introduced in the algorithms.
+.. versionadded:: 1.10.1
+    Write farm or point results to one NetCDF file with the ``_write`` suffix.
 
-.. versionchanged:: 1.10.0
-    Reformulation of TI dependent wake growth modeling, now via
-    `k = k0 + k1 * TI` throughout *foxes*.
-
-.. versionadded:: 1.10.0
-    Output datasets and NetCDF files include units for known variables;
-    mixed turbine power units are normalized before aggregation.
+.. versionchanged:: 1.10.1
+    Count and calendar writers start writing as results become available.
+    Point outputs in one call share the supplied locations or the first
+    configured grid. See :ref:`outputs` for examples.
 
 Welcome to FOXES
 ================
@@ -83,6 +78,7 @@ Contents
     installation
     overview
     inputs
+    algorithms
     outputs
     models
     notebooks/parallelization

@@ -1,11 +1,18 @@
+import warnings
+from collections.abc import Hashable
+from contextlib import nullcontext
+from pathlib import Path
+from threading import Lock
+from typing import Any
+
 import numpy as np
 from xarray import DataArray, Dataset, SerializationWarning
-from pathlib import Path
-import warnings
-from typing import Any
-from collections.abc import Hashable
 
 import foxes.variables as FV
+
+
+# The netCDF4 library can fail even when threads access different files.
+_NETCDF4_LOCK = Lock()
 
 
 def compute_scale_and_offset(
@@ -317,6 +324,7 @@ def write_nc(
     kw.update(kwargs)
 
     # silencing a warning about _FillValue = None
-    with warnings.catch_warnings():
+    lock = _NETCDF4_LOCK if kw["engine"] == "netcdf4" else nullcontext()
+    with lock, warnings.catch_warnings():
         warnings.simplefilter("ignore", category=SerializationWarning)
         ds.to_netcdf(fpath, **kw)

@@ -268,6 +268,36 @@ def test_support_rose_parent_figures_are_lightweight_and_restored(
         plt.close(fig)
 
 
+@pytest.mark.parametrize("provided", [False, True])
+def test_support_rose_save_failure_closes_only_new_figures(
+    tmp_path, monkeypatch, provided
+):
+    from matplotlib.figure import Figure
+
+    def fail(*args, **kwargs):
+        raise OSError("support rose save failed")
+
+    states = BinnedPointCloudData(_meso_binned_artifact(BinnedPointCloudData))
+    algo = _support_rose_algorithm(states)
+    fig, axes = plt.subplots(2, 2, subplot_kw={"projection": "polar"})
+    before = set(plt.get_fignums())
+    output = SupportWindRosePlotOutput(
+        plot_pars={"axs": axes} if provided else {},
+        out_dir=tmp_path,
+        to_file="support.png",
+    )
+    monkeypatch.setattr(Figure, "savefig", fail)
+    try:
+        with foxes.Engine.new("numpy", verbosity=0):
+            with pytest.raises(OSError, match="support rose save failed"):
+                algo.calc_outputs(outputs=output)
+        assert set(plt.get_fignums()) == before
+    finally:
+        plt.close(fig)
+        for number in set(plt.get_fignums()) - before:
+            plt.close(number)
+
+
 def test_support_rose_rejects_nonbinned_states_but_nofig_skips_initialization():
     algo = _support_rose_algorithm(_SourceStates())
     with foxes.Engine.new("numpy", verbosity=0):

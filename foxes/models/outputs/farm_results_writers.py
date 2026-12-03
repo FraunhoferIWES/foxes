@@ -6,11 +6,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import foxes.constants as FC
-from foxes.core import Output, get_engine
+from foxes.core import Output
 from foxes.utils import Dict, write_nc
 
-from ._aggregation import _state_statistics
-from ._result_data import _Results, _data_to_nc, _select_states
+from ._result_data import _Results, _data_to_nc
 from ._result_writers import _ResultsCountWriter, _ResultsPeriodWriter
 from .farm_results import FarmResultsOutput, _shared_farm_variables
 
@@ -176,6 +175,11 @@ class FarmResultsWriter(FarmResultsOutput):
 class FarmResultsCountWriter(FarmResultsOutput):
     """Farm files with a fixed state limit, independent of engine chunk sizes.
 
+    Complete files are submitted to the active engine as chunks arrive.
+    Outstanding files are finished before the calculation returns.
+    A second count or calendar write to the same resolved path in one run
+    raises ``ValueError`` before it can overwrite the first file.
+
     Configure count-limited farm files.
 
     Raises
@@ -183,13 +187,6 @@ class FarmResultsCountWriter(FarmResultsOutput):
     ValueError
         If ``n_states_per_file`` is not a positive integer.
     """
-
-    _RESULTS = FC.FARM_RESULTS
-
-    @property
-    def _result_key(self) -> str:
-        """Use the inherited farm key rather than allocating a writer buffer."""
-        return self._results_key
 
     def __init__(
         self,
@@ -347,7 +344,7 @@ class FarmResultsCountWriter(FarmResultsOutput):
         if self.aggregate_states and existing is None:
             payload = self._collect_chunk(algo, mdata, fdata, reduce_states=False)
             chunk_results[self._results_key] = self._count_writer._state_intervals(
-                mdata, payload
+                payload, mdata.states_i0(counter=True)
             )
         elif (
             self.aggregate_states
@@ -382,41 +379,42 @@ class FarmResultsCountWriter(FarmResultsOutput):
         new_chunk_results: Dict[str, Dict[tuple[int, int], Any]],
         collected_results: Dict[str, Any],
     ) -> None:
-        """Collect the inherited farm payload without creating a writer buffer."""
-        FarmResultsOutput.collect_results(
-            self,
-            algo,
-            n_chunks_states,
-            n_chunks_targets,
-            new_chunk_results,
-            collected_results,
-        )
+        """Submit ready file intervals during collection.
 
-    def _state_intervals(self, payload: _Results, state_offset: int) -> dict[str, Any]:
-        """Reduce each state interval from the inherited farm payload."""
-        states = payload["coords"][FC.STATE]
-        if not len(states):
-            raise ValueError(f"{self.name}: Cannot write an empty state chunk")
-        writer = self._count_writer
-        writer._validate_chunk(payload, None)
-        intervals = []
-        start = 0
-        while start < len(states):
-            size = writer._interval_size(states[start:], state_offset + start)
-            selected = _select_states(payload, start, start + size)
-            writer._file_attrs(selected)
-            stats = _state_statistics(selected)
-            stats["attrs"].update(
-                __interval_key=writer._interval_key(
-                    states[start], state_offset + start
-                ),
-                __interval_first=states[start],
-                __interval_last=states[start + size - 1],
-                __interval_n_states=size,
+        Parameters
+        ----------
+        algo
+            Executing algorithm supplying farm metadata.
+        n_chunks_states
+            Total state chunks; the last chunk closes any unfinished interval.
+        n_chunks_targets
+            Total target chunks. Farm data arrives only in target chunk zero.
+        new_chunk_results
+            Pending results; this writer removes its farm result key.
+        collected_results
+            Run-local interval buffers and outstanding file jobs.
+
+        Raises
+        ------
+        ValueError
+            If a farm chunk has an invalid index or is out of order.
+        """
+        for (state, target), chunk in new_chunk_results.pop(
+            self._results_key, {}
+        ).items():
+            if target != 0:
+                raise ValueError(
+                    f"{self.name}: Unexpected farm chunk {(state, target)}"
+                )
+            if self.aggregate_states and "intervals" not in chunk:
+                chunk = self._count_writer._state_intervals(
+                    chunk, self._count_writer.state_offset(collected_results)
+                )
+            elif not self.aggregate_states:
+                chunk = self._select_result_fields(chunk)
+            self._count_writer.collect_states(
+                algo, n_chunks_states, state, chunk, collected_results
             )
-            intervals.append(stats)
-            start += size
-        return {"intervals": intervals}
 
     def finalize_results(
         self,
@@ -425,62 +423,30 @@ class FarmResultsCountWriter(FarmResultsOutput):
         n_chunks_targets: int,
         collected_results: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Write files from shared farm chunks without returning a farm dataset."""
-        write_nc_pars = collected_results.pop(self.var("write_nc_pars"))
-        chunks = collected_results.get(self._results_key, {})
-        ordered = []
-        for index in range(n_chunks_states):
-            key = (index, 0)
-            if key not in chunks:
-                raise ValueError(f"{self.name}: Missing result chunk {key}")
-            ordered.append(chunks[key])
+        """Finish file jobs without consuming sibling results.
 
-        futures: list[Any] = []
-        engine = get_engine(error=False)
-        if ordered and engine is None:
-            raise RuntimeError(f"{self.name}: File writing requires an active engine")
-        results = dict(
-            chunks=[],
-            index=0,
-            next_chunk=0,
-            futures=futures,
-            last=False,
-            last_state=None,
-            write_nc_pars=write_nc_pars,
-        )
-        state_offset = 0
-        for index, chunk in enumerate(ordered):
-            results["next_chunk"] = index + 1
-            results["last"] = results["next_chunk"] == n_chunks_states
-            if self.aggregate_states:
-                intervals = (
-                    chunk
-                    if "intervals" in chunk
-                    else self._state_intervals(chunk, state_offset)
-                )
-                self._count_writer._append_intervals(algo, results, intervals)
-            else:
-                states = chunk["coords"][FC.STATE]
-                if not len(states):
-                    raise ValueError(f"{self.name}: Cannot write an empty state chunk")
-                self._count_writer._validate_chunk(chunk, results["last_state"])
-                results["last_state"] = states[-1]
-                results["chunks"].append(chunk)
-                if self._count_writer._ready(results["chunks"]) or results["last"]:
-                    self._count_writer._flush(algo, results)
-            state_offset += (
-                sum(
-                    interval["attrs"]["__interval_n_states"]
-                    for interval in chunk["intervals"]
-                )
-                if "intervals" in chunk
-                else len(chunk["coords"][FC.STATE])
-            )
+        Parameters
+        ----------
+        algo
+            Executing algorithm.
+        n_chunks_states
+            Total expected state chunks.
+        n_chunks_targets
+            Total target chunks.
+        collected_results
+            Run-local writer buffers and outstanding file jobs.
 
-        if engine is not None:
-            engine.await_results(futures)
-        elif futures:
-            raise RuntimeError(f"{self.name}: File writing requires an active engine")
+        Returns
+        -------
+        output_results
+            An empty mapping; files are the only results.
+
+        Raises
+        ------
+        ValueError
+            If an expected state chunk is missing.
+        """
+        self._count_writer.finalize_results(n_chunks_states, collected_results)
         return Output.finalize_results(
             self, algo, n_chunks_states, n_chunks_targets, collected_results
         )
@@ -571,17 +537,15 @@ class FarmResultsChunkWriter(FarmResultsOutput):
         Write failures propagate from the worker. Files contain the base name,
         chunk indices and total chunk counts as attributes.
         """
-        # Add this writer's fields to the shared farm payload.
-        chunk_results = super().calculate(
-            algo, mdata, fdata, tdata, model_results, chunk_results
-        )
+        # A worker-written payload is private; siblings collect their own fields.
+        results = Dict() if chunk_results is None else chunk_results
         if mdata.chunki_points not in (None, 0):
-            return chunk_results
-        payload = chunk_results[self._results_key]
+            return results
+        payload = self._collect_chunk(algo, mdata, fdata)
         if self.aggregate_states:
             payload = self._file_payload(algo, payload)
 
-        # Write only this writer's selected fields from the shared payload.
+        # Write only this writer's selected fields.
         payload = self._select_result_fields(payload)
         payload["attrs"].update(
             base_name=str(self.base_name),
@@ -597,14 +561,19 @@ class FarmResultsChunkWriter(FarmResultsOutput):
         fpath = self.get_fpath(f"{self.base_name}_{mdata.chunki_states:06d}.nc")
         options = {"verbosity": algo.verbosity, **self.write_nc_pars}
         _data_to_nc(fpath, payload, *self._metadata(algo), options)
-        return chunk_results
+        return results
 
     collect_results = Output.collect_results
     finalize_results = Output.finalize_results
 
 
 class FarmResultsPeriodWriter(FarmResultsCountWriter):
-    """Farm files grouped by calendar day, ISO week, month or year."""
+    """Farm files grouped by calendar day, ISO week, month or year.
+
+    Submit each nonempty period when a later period arrives or the run ends.
+    A second count or calendar write to the same resolved path in one run
+    raises ``ValueError`` before it can overwrite the first file.
+    """
 
     def __init__(
         self,

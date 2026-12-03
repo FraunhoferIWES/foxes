@@ -11,6 +11,7 @@ import foxes.constants as FC
 import foxes.variables as FV
 
 from . import _flow_figures
+from ._get_fig import _close_new_figures_on_error
 from ._variable_info import get_data_info
 from .slice_data import SliceData
 
@@ -59,6 +60,7 @@ class FlowPlots2D(SliceData):
         plot_pars
             Axes, labels, colours, levels, quiver, rotor overlays and rendering
             options, including ``ret_im``, ``animated`` and ``ret_state``.
+            An ``ax`` determines the returned figure, even without a color bar.
             ``quiver_n`` requests the additional wind-speed/direction fields;
             farm geometry is collected only for a configured ``rotor_color``.
         show
@@ -228,19 +230,12 @@ class FlowPlots2D(SliceData):
             A mean figure, list of state figures, or the selected data format.
         """
         # Rendering functions consume explicit data, not dataset-bound output objects.
-        grid = self._grid_data(payload)
+        raw_grid, order = self._grid_data(payload)
         grid = tuple(
             coordinate / collected_results[self.var("normalize")].get(axis, 1)
-            for axis, coordinate in zip("xyz", grid[:3])
-        ) + (grid[3],)
-        a, b = [grid["xyz".index(axis)] for axis in self.plane]
-        values = self._field_data(payload, collected_results)
+            for axis, coordinate in zip("xyz", raw_grid[:3])
+        ) + (raw_grid[3],)
         states = payload["states"]
-        if self.reduction == "mean":
-            states = np.array(["mean"])
-        data = np.stack([values[v] for v in self.fields], axis=-1).reshape(
-            len(states), len(a), len(b), len(self.fields)
-        )
         parameters = dict(
             var=self.variable,
             variables=list(self.fields),
@@ -250,7 +245,7 @@ class FlowPlots2D(SliceData):
             x_direction=self._grid_options.get("x_direction", 270),
         )
         if not self.plot or self.nofig:
-            data = self._format_data(payload, collected_results)
+            data = self._format_data(payload, collected_results, raw_grid[:3], order)
             parameters["data_format"] = self.data_format
             if self.to_file is not None:
                 self._write_data(
@@ -259,6 +254,15 @@ class FlowPlots2D(SliceData):
             if self.reduction == "mean":
                 return parameters, data, grid
             return parameters, data, states, grid
+
+        # Only figures need a dense frame array in addition to formatted data.
+        a, b = [grid["xyz".index(axis)] for axis in self.plane]
+        values = self._field_data(payload, collected_results, order)
+        if self.reduction == "mean":
+            states = np.array(["mean"])
+        data = np.stack([values[v] for v in self.fields], axis=-1).reshape(
+            len(states), len(a), len(b), len(self.fields)
+        )
         farm = Dataset(
             {v: ((FC.STATE, FC.TURBINE), d) for v, d in payload["farm"].items()},
             coords={FC.STATE: states},
@@ -268,22 +272,26 @@ class FlowPlots2D(SliceData):
         generator = getattr(_flow_figures, f"_gen_states_fig_{self.plane}")(
             farm, self, (parameters, data, states, grid), **options
         )
-        figures = list(generator)
-        result = figures[0] if self.reduction == "mean" else figures
-        if self.to_file is not None:
-            if self.reduction != "mean":
-                raise ValueError(
-                    f"{self.name}: Use a mean plot or FlowAnimation to write figures"
+        with _close_new_figures_on_error():
+            figures = list(generator)
+            result = figures[0] if self.reduction == "mean" else figures
+            if self.to_file is not None:
+                if self.reduction != "mean":
+                    raise ValueError(
+                        f"{self.name}: Use a mean plot or FlowAnimation to write figures"
+                    )
+                figure = figures[0][0] if isinstance(figures[0], tuple) else figures[0]
+                figure.savefig(
+                    self.get_fpath(self.to_file),
+                    **collected_results[self.var("write_pars")],
                 )
-            figure = figures[0][0] if isinstance(figures[0], tuple) else figures[0]
-            figure.savefig(
-                self.get_fpath(self.to_file),
-                **collected_results[self.var("write_pars")],
+            result = (
+                (
+                    result,
+                    self._format_data(payload, collected_results, raw_grid[:3], order),
+                )
+                if self.ret_data
+                else result
             )
-        result = (
-            (result, self._format_data(payload, collected_results))
-            if self.ret_data
-            else result
-        )
-        self._show_figures()
+            self._show_figures()
         return result

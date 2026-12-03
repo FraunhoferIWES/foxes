@@ -22,7 +22,7 @@ python3 run.py -f data/data_0.nc
 
 Use `-R/--results NAME [NAME ...]` for the calculation results (default:
 `farm_results`). `-r` remains the rotor shortcut. Use `-o/--outputs NAME [NAME ...]` for
-subsequent output models (default: `slices flow_plot_xy_mean`). Each output receives the
+subsequent output models (default: `flow_plot_xy_mean`). Each output receives the
 collected `farm_results`, or `None` when that key is absent. Results from both stages
 are printed by key, followed by their value on a new line. `-nf/--nofig` skips plots,
 animations and their image-only point calculations, including image files. Explicit

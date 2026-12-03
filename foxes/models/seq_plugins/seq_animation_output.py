@@ -10,7 +10,6 @@ import numpy as np
 
 from foxes.algorithms.sequential import SequentialPlugin
 import foxes.constants as FC
-import foxes.variables as FV
 
 from .seq_wake_debug_plugin import SeqWakeDebugPlugin
 from foxes.models.outputs import FlowAnimation, PointResultsOutput
@@ -72,9 +71,9 @@ class SeqAnimationOutputPlugin(SequentialPlugin):
 
         Notes
         -----
-        Grids are retrieved from initialized output models without storing
-        runtime arrays on those models. Selections and numerical buffers belong
-        to this plugin for the duration of one iterator run.
+        Grids are built by initialized outputs without storing runtime arrays
+        on those models. Grids, selections and numerical buffers belong to this
+        plugin for the duration of one iterator run.
         """
         # Resolve against the caller's model book, retaining no rendered frames.
         super().initialize(algo)
@@ -141,7 +140,7 @@ class SeqAnimationOutputPlugin(SequentialPlugin):
                 continue
             if selection is not None and not selection[index]:
                 continue
-            variables = list(dict.fromkeys([*output._variables, FV.WD, FV.WS]))
+            variables = list(output._required_variables())
             data = algo.calc_points(
                 fres,
                 points,
@@ -150,13 +149,21 @@ class SeqAnimationOutputPlugin(SequentialPlugin):
             )
             chunks[(index, 0)] = dict(
                 states=fres[FC.STATE].to_numpy().copy(),
+                targets=np.arange(len(points)),
+                tpoints=np.array([0]),
+                points=points[None, :, None, :],
+                values={v: data[v].to_numpy()[:, :, None].copy() for v in variables},
+                dims={v: (FC.STATE, FC.TARGET, FC.TPOINT) for v in variables},
+            )
+            chunks[(index, 0)][output.var("slice_metadata")] = dict(
+                states=chunks[(index, 0)]["states"],
+                order=np.array([index]),
+                selection=None,
                 farm={
                     v: d.to_numpy().copy()
                     for v, d in fres.data_vars.items()
                     if d.dims == (FC.STATE, FC.TURBINE)
                 },
-                points=points[None, :, :],
-                values={v: data[v].to_numpy().copy() for v in variables},
             )
         if self._debug is not None:
             self._debug.update(algo, fres, pres)
@@ -212,7 +219,7 @@ class SeqAnimationOutputPlugin(SequentialPlugin):
             try:
                 output.set_running(algo, stash)
                 output.collect_results(
-                    algo, count, 1, Dict({output._result_key: pending}), results
+                    algo, count, 1, Dict({output._results_key: pending}), results
                 )
                 output.finalize_results(algo, count, 1, results)
             finally:
