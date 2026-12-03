@@ -3,12 +3,13 @@
     :align: center
 
 .. versionadded:: 1.10.1
-    Write farm or point results to one NetCDF file with the ``_write`` suffix.
+    Farm/farms/cluster results can be written to chunked, calendar-period,
+    or count-based NetCDF files, and now also to a single NetCDF file
+    via the `FarmResultsWriter`_ and `PointResultsWriter`_ classes.
 
 .. versionchanged:: 1.10.1
-    Count and calendar writers start writing as results become available.
-    Point outputs in one call share the supplied locations or the first
-    configured grid. See :ref:`outputs` for examples.
+    Important bug fix concerning the TI calculation from TKE fields
+    of WRF results.
 
 Welcome to FOXES
 ================
