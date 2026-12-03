@@ -17,19 +17,19 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Tests now via *pytest* instead of *unittest*
 - Introducing github workflow for automatic testing
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.1.1](https://github.com/FraunhoferIWES/foxes/commits/v0.1.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.1.0...v0.1.1](https://github.com/FraunhoferIWES/foxes/compare/v0.1.0...v0.1.1)
 
 ## v0.1.2-alpha
 
 - Adding support for Python 3.9, 3.10
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.1.2](https://github.com/FraunhoferIWES/foxes/commits/v0.1.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.1.1...v0.1.2](https://github.com/FraunhoferIWES/foxes/compare/v0.1.1...v0.1.2)
 
 ## v0.1.3-alpha
 
 - Adding docu: [https://fraunhoferiwes.github.io/foxes/](https://fraunhoferiwes.github.io/foxes/)
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.1.3](https://github.com/FraunhoferIWES/foxes/commits/v0.1.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.1.2...v0.1.3](https://github.com/FraunhoferIWES/foxes/compare/v0.1.2...v0.1.3)
 
 ## v0.1.4-alpha
 
@@ -40,7 +40,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
   - New turbine type added: `PCtSingleFiles`, reads power and thrust curves from two separate files
   - New turbulence intensity wake model added: `IECTI2019`/`Frandsen` and `IECTI2005`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.1.4](https://github.com/FraunhoferIWES/foxes/commits/v0.1.4)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.1.3...v0.1.4](https://github.com/FraunhoferIWES/foxes/compare/v0.1.3...v0.1.4)
 
 ## v0.2.0-alpha
 
@@ -69,7 +69,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Notebooks
   - New notebook: `layout_opt.ipynb`, demonstrating a simple layout optimization case
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.2.0](https://github.com/FraunhoferIWES/foxes/commits/v0.2.0)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.1.4...v0.2.0](https://github.com/FraunhoferIWES/foxes/compare/v0.1.4...v0.2.0)
 
 ## v0.2.1-alpha
 
@@ -82,14 +82,14 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Notebooks:
   - New notebook: `multi_height.ipynb`, demonstrating the usage of multi-height wind input data
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.2.1](https://github.com/FraunhoferIWES/foxes/commits/v0.2.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.2.0...v0.2.1](https://github.com/FraunhoferIWES/foxes/compare/v0.2.0...v0.2.1)
 
 ## v0.2.2-alpha
 
 - Bug fixes
   - Bug fixed in `MultiHeightStates` for wind veer cases
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.2.2](https://github.com/FraunhoferIWES/foxes/commits/v0.2.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.2.1...v0.2.2](https://github.com/FraunhoferIWES/foxes/compare/v0.2.1...v0.2.2)
 
 ## v0.2.3-alpha
 
@@ -112,14 +112,14 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
   - New notebook: `wind_rose.ipynb`, demonstrating how to calculate wind roses
   - New notebook: `power_mask.ipynb`, showing derating and boost via a power mask
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.2.3](https://github.com/FraunhoferIWES/foxes/commits/v0.2.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.2.2...v0.2.3](https://github.com/FraunhoferIWES/foxes/compare/v0.2.2...v0.2.3)
 
 ## v0.2.4-alpha
 
 - Bug fixes
   - Hotfix for bug in `TurbineTypeCurves` output
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.2.4](https://github.com/FraunhoferIWES/foxes/commits/v0.2.4)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.2.3...v0.2.4](https://github.com/FraunhoferIWES/foxes/compare/v0.2.3...v0.2.4)
 
 ## v0.2.5-alpha
 
@@ -135,7 +135,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
   - New: `sector_man.ipynb`, demonstrates how to model wind sector management
 - Bug fixes:
   - Fix for bug with option `col_models` in farm layout from csv
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.2.5](https://github.com/FraunhoferIWES/foxes/commits/v0.2.5)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.2.4...v0.2.5](https://github.com/FraunhoferIWES/foxes/compare/v0.2.4...v0.2.5)
 ## v0.2.6-alpha
 
 - Output:
@@ -156,7 +156,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
   - Fix for bug with YAW and WD when using the `YAWM2YAW` turbine model
   - Fix for bug in `TurbOPark` wake model, double counting constant offset in sigma
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.2.6](https://github.com/FraunhoferIWES/foxes/commits/v0.2.6)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.2.5...v0.2.6](https://github.com/FraunhoferIWES/foxes/compare/v0.2.5...v0.2.6)
 
 ## v0.3.0-alpha
 
@@ -182,7 +182,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
   - Fix for bug in `TurbOPark` wake model: Brackets in Eq. (4) were wrong
   - Fix for bug with long streamlines
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.3.0](https://github.com/FraunhoferIWES/foxes/commits/v0.3.0)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.2.6...v0.3.0](https://github.com/FraunhoferIWES/foxes/compare/v0.2.6...v0.3.0)
 
 ## v0.3.1-alpha
 
@@ -204,7 +204,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Utils:
   - New functions for shape file handling: `read_shp`, `shp2csv`, `read_shp_polygons`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.3.1](https://github.com/FraunhoferIWES/foxes/commits/v0.3.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.3.0...v0.3.1](https://github.com/FraunhoferIWES/foxes/compare/v0.3.0...v0.3.1)
 
 ## v0.3.2-alpha
 
@@ -212,14 +212,14 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
   - Fix for bug in `FarmResultsEval` that affected time range calculations under Windows
   - Bug fixes for `FarmResultsEval` with time series data
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.3.2](https://github.com/FraunhoferIWES/foxes/commits/v0.3.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.3.1...v0.3.2](https://github.com/FraunhoferIWES/foxes/compare/v0.3.1...v0.3.2)
 
 ## v0.3.3-alpha
 
 - Utils:
   - Now `geopandas_helpers` can handle interior areas
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.3.3](https://github.com/FraunhoferIWES/foxes/commits/v0.3.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.3.2...v0.3.3](https://github.com/FraunhoferIWES/foxes/compare/v0.3.2...v0.3.3)
 
 ## v0.3.4-alpha
 
@@ -239,7 +239,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Core:
   - Improved `DataCalcModel`: Now cleaner treatment of runs with `progress_bar=False`. Also now slimmer for `distributed` scheduler
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.3.4](https://github.com/FraunhoferIWES/foxes/commits/v0.3.4)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.3.3...v0.3.4](https://github.com/FraunhoferIWES/foxes/compare/v0.3.3...v0.3.4)
 
 ## v0.3.5-alpha
 
@@ -253,7 +253,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Documentation:
   - Completely new style, fixing issues with incomplete API entries
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.3.5](https://github.com/FraunhoferIWES/foxes/commits/v0.3.5)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.3.4...v0.3.5](https://github.com/FraunhoferIWES/foxes/compare/v0.3.4...v0.3.5)
 
 ## v0.4.0
   - Improved: New option to specify wake growth variable name, such that multiple `kTI` models could be used, resulting in different `k`'s for different wake models
@@ -262,7 +262,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Documentation:
   - Improved API docu, now based on `python-apigen`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.4.0](https://github.com/FraunhoferIWES/foxes/commits/v0.4.0)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.3.5...v0.4.0](https://github.com/FraunhoferIWES/foxes/compare/v0.3.5...v0.4.0)
 
 ## v0.4.1
 
@@ -281,7 +281,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Output:
   - Improved: `FlowPlots2D` now has the optional argument `runner`, for computing plots with the chosen parallelization settings
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.4.1](https://github.com/FraunhoferIWES/foxes/commits/v0.4.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.4.0...v0.4.1](https://github.com/FraunhoferIWES/foxes/compare/v0.4.0...v0.4.1)
 
 ## v0.4.2
 
@@ -297,7 +297,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Notebooks:
   - Improved: `timelines.ipynb` now includes turbine REWS signal in animations
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.4.2](https://github.com/FraunhoferIWES/foxes/commits/v0.4.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.4.1...v0.4.2](https://github.com/FraunhoferIWES/foxes/compare/v0.4.1...v0.4.2)
 
 ## v0.4.3
 
@@ -311,15 +311,17 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
   - Fixed bug with `windio` input that resulted in wrong wind rose weights
   - Fixed bug with `FlowPlots2D` with value bounds in contour plots
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.4.3](https://github.com/FraunhoferIWES/foxes/commits/v0.4.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.4.2...v0.4.3](https://github.com/FraunhoferIWES/foxes/compare/v0.4.2...v0.4.3)
 
 ## v0.4.4
 
 - Testing automated publishing to PyPi via workflow
 
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.4.3...v0.4.4](https://github.com/FraunhoferIWES/foxes/compare/v0.4.3...v0.4.4)
+
 ## v0.4.5
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.4.5](https://github.com/FraunhoferIWES/foxes/commits/v0.4.5)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.4.4...v0.4.5](https://github.com/FraunhoferIWES/foxes/compare/v0.4.4...v0.4.5)
 
 ## v0.5
 
@@ -339,7 +341,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Notebooks:
   - New notebook: `blockage.ipynb`, demonstrating how to apply the RHB induction model to a wind farm
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.5](https://github.com/FraunhoferIWES/foxes/commits/v0.5)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.4.5...v0.5](https://github.com/FraunhoferIWES/foxes/compare/v0.4.5...v0.5)
 
 ## v0.5.1
 
@@ -348,7 +350,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Notebooks:
   - New notebook: `sequential.ipynb`, creating an animation showing state-by-state wake propagation
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.5.1](https://github.com/FraunhoferIWES/foxes/commits/v0.5.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.5...v0.5.1](https://github.com/FraunhoferIWES/foxes/compare/v0.5...v0.5.1)
 
 ## v0.5.2
 
@@ -371,7 +373,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Wake superpositions:
   - Restructured: Now simplified classes for WS or TI superposition only (less general but simpler), e.g. `WSLinear` or `TIQuadratic`, etc. Also in the model book the models are now called `ws_linear` or `ti_quadratic`, etc.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.5.2](https://github.com/FraunhoferIWES/foxes/commits/v0.5.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.5.1...v0.5.2](https://github.com/FraunhoferIWES/foxes/compare/v0.5.1...v0.5.2)
 
 ## v0.5.2.1
 
@@ -380,7 +382,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Notebooks:
   - Improved animations in `timelines.ipynb` and `sequential.ipynb`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.5.2.1](https://github.com/FraunhoferIWES/foxes/commits/v0.5.2.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.5.2...v0.5.2.1](https://github.com/FraunhoferIWES/foxes/compare/v0.5.2...v0.5.2.1)
 
 ## v0.6
 
@@ -410,7 +412,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Tests:
   - Fresh `flappy` v0.6.2 test data for all Bastankhah and CrespoHernandez wakes, also without the `sbeta` limitation
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.6](https://github.com/FraunhoferIWES/foxes/commits/v0.6)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.5.2.1...v0.6](https://github.com/FraunhoferIWES/foxes/compare/v0.5.2.1...v0.6)
 
 ## v0.6.1
 
@@ -423,7 +425,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Bug fixes:
   - Bug fixed for `RankineHalfBody` turbine induction model that produced wrong results for wind directions unequal 270 degrees
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.6.1](https://github.com/FraunhoferIWES/foxes/commits/v0.6.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.6...v0.6.1](https://github.com/FraunhoferIWES/foxes/compare/v0.6...v0.6.1)
 
 ## v0.6.2
 
@@ -439,7 +441,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Bug fixes:
   - Fix for bug in `gen_states_fig_xz` and `gen_states_fig_xz` with parameter `x_direction`, which had no effect on the image
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.6.2](https://github.com/FraunhoferIWES/foxes/commits/v0.6.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.6.1...v0.6.2](https://github.com/FraunhoferIWES/foxes/compare/v0.6.1...v0.6.2)
 
 ## v0.7
 
@@ -468,7 +470,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Bug fixes:
   - Various fixes here and there.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.7](https://github.com/FraunhoferIWES/foxes/commits/v0.7)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.6.2...v0.7](https://github.com/FraunhoferIWES/foxes/compare/v0.6.2...v0.7)
 
 ## v0.7.1
 
@@ -481,14 +483,14 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Bug fixes:
   - Bug fixed with `TurbOParkIX`, that prevented it from running
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.7.1](https://github.com/FraunhoferIWES/foxes/commits/v0.7.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.7...v0.7.1](https://github.com/FraunhoferIWES/foxes/compare/v0.7...v0.7.1)
 
 ## v0.7.2
 
 - Bug fixes:
   - Fix for bug with `Factory` that confused templates `A_B<..>` type with `B<..>` type templates
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.7.2](https://github.com/FraunhoferIWES/foxes/commits/v0.7.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.7.1...v0.7.2](https://github.com/FraunhoferIWES/foxes/compare/v0.7.1...v0.7.2)
 
 ## v0.7.3
 
@@ -513,7 +515,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
   - Fox for bug with wake mirrors and partial wakes
 
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.7.3](https://github.com/FraunhoferIWES/foxes/commits/v0.7.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.7.2...v0.7.3](https://github.com/FraunhoferIWES/foxes/compare/v0.7.2...v0.7.3)
 
 ## v0.7.4
 
@@ -522,7 +524,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
 - Output:
   - New output `StateTurbineTable`, exporting state-turbine data to NetCDF
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.7.4](https://github.com/FraunhoferIWES/foxes/commits/v0.7.4)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.7.3...v0.7.4](https://github.com/FraunhoferIWES/foxes/compare/v0.7.3...v0.7.4)
 
 ## v0.8
 
@@ -550,27 +552,27 @@ Compared to older versions, replace `foxes.opt` by `foxes_opt` in all your scrip
 
 If you are not running any optimizations, just don't do any of the above and enjoy the lighter version with less dependencies.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.8](https://github.com/FraunhoferIWES/foxes/commits/v0.8)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.7.4...v0.8](https://github.com/FraunhoferIWES/foxes/compare/v0.7.4...v0.8)
 
 ## v0.8.1
 
 - Updated requirements.txt
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.8.1](https://github.com/FraunhoferIWES/foxes/commits/v0.8.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.8...v0.8.1](https://github.com/FraunhoferIWES/foxes/compare/v0.8...v0.8.1)
 
 ## v0.8.2
 
 - Removing `plotly_helpers.py` from `utils`
 - Updating dependencies
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.8.2](https://github.com/FraunhoferIWES/foxes/commits/v0.8.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.8.1...v0.8.2](https://github.com/FraunhoferIWES/foxes/compare/v0.8.1...v0.8.2)
 
 ## v0.8.3
 
 - Outputs:
   - Improved `SliceData` output: Now either specify `resolution` or `n_img_points`, e.g. `n_img_points=(100, 100)` for an image with 100 x 100 points
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v0.8.3](https://github.com/FraunhoferIWES/foxes/commits/v0.8.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.8.2...6c8d519984b516b87a912e3698cde5f2097f6c94](https://github.com/FraunhoferIWES/foxes/compare/v0.8.2...6c8d519984b516b87a912e3698cde5f2097f6c94)
 
 ## v1.0
 
@@ -601,7 +603,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Examples:
   - New example: `dyn_wakes`, similar to `timelines` but with dynamic wakes and `OnePointFlowTimeseries` inflow
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.0](https://github.com/FraunhoferIWES/foxes/commits/v1.0)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v0.8.2...v1.0](https://github.com/FraunhoferIWES/foxes/compare/v0.8.2...v1.0)
 
 ## v1.1
 
@@ -622,14 +624,14 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Bug fixed in `WSProduct`, causing zero wind speed at regions not touched by wakes
   - Bugs fixes in `FarmLayoutOutput`, concerning the writing of the layout csv file
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.1](https://github.com/FraunhoferIWES/foxes/commits/v1.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.0...v1.1](https://github.com/FraunhoferIWES/foxes/compare/v1.0...v1.1)
 
 ## v1.1.1
 
 - Dependencies:
   - Removing optional dependencies `io`. The installation advice will be printed when trying to use the `foxes.input.windio` sub package. The reason is that for now this depends on a personal [fork by kilojoules](https://github.com/kilojoules/windIO), and the inclusion of such dependencies is not supported by PyPi.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.1.1](https://github.com/FraunhoferIWES/foxes/commits/v1.1.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.1...v1.1.1](https://github.com/FraunhoferIWES/foxes/compare/v1.1...v1.1.1)
 
 ## v1.2
 
@@ -648,7 +650,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bug fixes:
   - Fix for `TurbOParkIX` wake model: Now `k` is truly `k`, such that only `ambka` or `ka` choices from `WakeK` correspond to multiplication with `AMB_TI` or `TI`, respectively.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.2](https://github.com/FraunhoferIWES/foxes/commits/v1.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.1.1...v1.2](https://github.com/FraunhoferIWES/foxes/compare/v1.1.1...v1.2)
 
 ## v1.2.1
 
@@ -664,13 +666,13 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bug fixes:
   - Fixing some examples that were computing the turbine efficiency incorrectly
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.2.1](https://github.com/FraunhoferIWES/foxes/commits/v1.2.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.2...v1.2.1](https://github.com/FraunhoferIWES/foxes/compare/v1.2...v1.2.1)
 
 ## v1.2.2
 
 - Developments required by `foxes_opt` v0.3, related to running also wind farm optimizations by yaml parameter files
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.2.2](https://github.com/FraunhoferIWES/foxes/commits/v1.2.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.2.1...v1.2.2](https://github.com/FraunhoferIWES/foxes/compare/v1.2.1...v1.2.2)
 
 ## v1.2.3
 
@@ -688,7 +690,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Models:
   - New point model `Ustar2TI`, estimates TI from friction velocity
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.2.3](https://github.com/FraunhoferIWES/foxes/commits/v1.2.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.2.2...v1.2.3](https://github.com/FraunhoferIWES/foxes/compare/v1.2.2...v1.2.3)
 
 ## v1.2.4
 
@@ -697,14 +699,14 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Utils:
   - New util `ReaderWRG`, reading WRG files. Thanks @HassanKassem
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.2.4](https://github.com/FraunhoferIWES/foxes/commits/v1.2.4)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.2.3...v1.2.4](https://github.com/FraunhoferIWES/foxes/compare/v1.2.3...v1.2.4)
 
 ## v1.2.5
 
 - Models:
   - Fix for bug in `VortexSheet` turbine induction wake model. Thanks @MellBeli
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.2.5](https://github.com/FraunhoferIWES/foxes/commits/v1.2.5)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.2.4...v1.2.5](https://github.com/FraunhoferIWES/foxes/compare/v1.2.4...v1.2.5)
 
 ## v1.3
 
@@ -717,7 +719,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bug fixes:
   - Bug fixed with `xarray.Dataset` input instead of file for `FieldDataNC` states
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.3](https://github.com/FraunhoferIWES/foxes/commits/v1.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.2.5...v1.3](https://github.com/FraunhoferIWES/foxes/compare/v1.2.5...v1.3)
 
 ## v1.4
 
@@ -733,7 +735,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - New wake deflection model `NoDeflection`, which switches off wake bending and should be used if no yaw misalignment occurs in the simulation (default).
   - New wake superposition model `WindVectorLinear`, realizing linear vector type wind vector superposition.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.4](https://github.com/FraunhoferIWES/foxes/commits/v1.4)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.3...v1.4](https://github.com/FraunhoferIWES/foxes/compare/v1.3...v1.4)
 
 ## v1.5
 
@@ -760,7 +762,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Bug fixed with turbine model `SetFarmVars` that mixed up the turbine ordering
   - Bug fixed with turbine models that are marked as `pre_rotor` that mixed up the turbine ordering
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.5](https://github.com/FraunhoferIWES/foxes/commits/v1.5)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.4...v1.5](https://github.com/FraunhoferIWES/foxes/compare/v1.4...v1.5)
 
 ## v1.5.1
 
@@ -770,7 +772,7 @@ This major version introduces the concept of `Engines` which handle the chunking
  - Bug fixed that caused a reset in the `dyn_wakes` wake frame when calling `calc_points`
  - Bug fixed with `write_nc` utility, concerning string type coordinate arrays
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.5.1](https://github.com/FraunhoferIWES/foxes/commits/v1.5.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.5...v1.5.1](https://github.com/FraunhoferIWES/foxes/compare/v1.5...v1.5.1)
 
 ## v1.5.2
 
@@ -785,7 +787,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Bug fixed with negative beta in sqrt for some wake models, Madsen axial induction and high ct values
   - Bug fixed with wake model `bastankhah16` to set default value beta to 0.077 (was 0.07)
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.5.2](https://github.com/FraunhoferIWES/foxes/commits/v1.5.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.5.1...v1.5.2](https://github.com/FraunhoferIWES/foxes/compare/v1.5.1...v1.5.2)
 
 ## v1.6
 
@@ -822,7 +824,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Fix for `TurbOPark` wake model in the context of `windio` input files
   - Fix for bug with writing time stamps to NetCDF in `write_nc`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.6](https://github.com/FraunhoferIWES/foxes/commits/v1.6)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.5.2...v1.6](https://github.com/FraunhoferIWES/foxes/compare/v1.5.2...v1.6)
 
 ## v1.6.1
 
@@ -831,14 +833,14 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Engines:
   - Engines can now optionally write flow animations of individual chunks to file during calculations. This is triggered by the new `write_chunk_ani` parameter of the `calc_farm` and `calc_points` functions.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.6.1](https://github.com/FraunhoferIWES/foxes/commits/v1.6.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.6...v1.6.1](https://github.com/FraunhoferIWES/foxes/compare/v1.6...v1.6.1)
 
 ## v1.6.2
 
 - Engines:
   - Reworked engine implementations, in particular pool engines. This concerns progress display and a smoother balance between submissions and post-processing chunk results.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.6.2](https://github.com/FraunhoferIWES/foxes/commits/v1.6.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.6.1...v1.6.2](https://github.com/FraunhoferIWES/foxes/compare/v1.6.1...v1.6.2)
 
 ## v1.7.0
 
@@ -859,14 +861,14 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bug fixes:
   - Fixed a bug with the `Sequential` algorithm in combination with `OnePointFlowStates`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.7.0](https://github.com/FraunhoferIWES/foxes/commits/v1.7.0)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.6.2...v1.7.0](https://github.com/FraunhoferIWES/foxes/compare/v1.6.2...v1.7.0)
 
 ## v1.7.1
 
 - Bug fixes
   - Fixes for bugs with foxes-opt
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.7.1](https://github.com/FraunhoferIWES/foxes/commits/v1.7.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.7.0...v1.7.1](https://github.com/FraunhoferIWES/foxes/compare/v1.7.0...v1.7.1)
 
 ## v1.7.2
 
@@ -886,14 +888,14 @@ This major version introduces the concept of `Engines` which handle the chunking
   - New notebook `icon_dream.ipynb`, demonstrating the usage of `ICONStates` and `add_from_eww`
   - New notebook `turbine_data.ipynb`, demonstrating how to simulate (state, turbine)-type ambient inflow data using `TurbinePointCloud` states
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.7.2](https://github.com/FraunhoferIWES/foxes/commits/v1.7.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.7.1...v1.7.2](https://github.com/FraunhoferIWES/foxes/compare/v1.7.1...v1.7.2)
 
 ## v1.7.3
 
 - Bug fixes:
   - Bug fixed in `iconDream2foxes` with verbosity during file processing step
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.7.3](https://github.com/FraunhoferIWES/foxes/commits/v1.7.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.7.2...v1.7.3](https://github.com/FraunhoferIWES/foxes/compare/v1.7.2...v1.7.3)
 
 ## v1.7.4
 
@@ -909,7 +911,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bug fixes:
   - Fix for bug with states averaging in `PointCalculator`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.7.4](https://github.com/FraunhoferIWES/foxes/commits/v1.7.4)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.7.3...v1.7.4](https://github.com/FraunhoferIWES/foxes/compare/v1.7.3...v1.7.4)
 
 ## v1.7.5
 
@@ -917,7 +919,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Memory leak fixed, causing cases with many chunk to pile up memory for pool engines
   - Bug fixed with `PopulationStates` in combination with `SingleStateField` states
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.7.5](https://github.com/FraunhoferIWES/foxes/commits/v1.7.5)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.7.4...v1.7.5](https://github.com/FraunhoferIWES/foxes/compare/v1.7.4...v1.7.5)
 
 ## v1.7.6
 
@@ -929,7 +931,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Outputs:
   - The `FarmLayoutOutput` class now also writes wind farm names and cluster names to columns via function `write_csv`. The new function `get_dataframe` returns the same data instead.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.7.6](https://github.com/FraunhoferIWES/foxes/commits/v1.7.6)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.7.5...v1.7.6](https://github.com/FraunhoferIWES/foxes/compare/v1.7.5...v1.7.6)
 
 ## v1.8.0
 
@@ -950,14 +952,14 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bugs:
   - Bugs fixed with air density correction of power curves
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.8.0](https://github.com/FraunhoferIWES/foxes/commits/v1.8.0)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.7.6...v1.8.0](https://github.com/FraunhoferIWES/foxes/compare/v1.7.6...v1.8.0)
 
 ## v1.8.1
 
 - Bugs:
   - Fixing a problem with `pyproject.toml` and `conda-forge`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.8.1](https://github.com/FraunhoferIWES/foxes/commits/v1.8.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.8.0...v1.8.1](https://github.com/FraunhoferIWES/foxes/compare/v1.8.0...v1.8.1)
 
 ## v1.8.2
 
@@ -965,14 +967,14 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Fixing a crash in `SeqDynamicWakes`, `DynamicWakes`, and `Timelines` when `dt_min` was provided in minutes
   - Raising minimum versions of optional dependencies (`cdo`, `mpi4py`, `ray`, `ipykernel`, `m2r2`) to installable floors for better dependency resolution consistency
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.8.2](https://github.com/FraunhoferIWES/foxes/commits/v1.8.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.8.1...v1.8.2](https://github.com/FraunhoferIWES/foxes/compare/v1.8.1...v1.8.2)
 
 ## v1.8.3
 
 - Bugs:
   - Made example-suite tests explicit about skipping when the packaged test environment does not include the `examples` tree, avoiding ambiguous conda-forge behavior
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.8.3](https://github.com/FraunhoferIWES/foxes/commits/v1.8.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.8.2...v1.8.3](https://github.com/FraunhoferIWES/foxes/compare/v1.8.2...v1.8.3)
 
 ## v1.9.0
 
@@ -1006,7 +1008,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Fixed `TurbinePointCloud` ambient-data corruption for non-collinear layouts with varying wind direction by preserving state/turbine point ordering, and avoided quadratic point-reconstruction scaling in that path
   - Fixed bug that prevented wake effects in the presence of pre-rotor turbine models
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.0](https://github.com/FraunhoferIWES/foxes/commits/v1.9.0)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.8.3...v1.9.0](https://github.com/FraunhoferIWES/foxes/compare/v1.8.3...v1.9.0)
 
 ## v1.9.1
 
@@ -1014,7 +1016,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Made model smoke-test data paths resolve from the installed package, so conda-forge tests do not depend on the source checkout layout
   - Fixing broken links in documentation
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.1](https://github.com/FraunhoferIWES/foxes/commits/v1.9.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.0...v1.9.1](https://github.com/FraunhoferIWES/foxes/compare/v1.9.0...v1.9.1)
 
 ## v1.9.2
 
@@ -1023,7 +1025,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bug fixes:
   - Typo fixed in `JensenTurbOPark`, replacing `D` by `D/2`
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.2](https://github.com/FraunhoferIWES/foxes/commits/v1.9.2)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.1...v1.9.2](https://github.com/FraunhoferIWES/foxes/compare/v1.9.1...v1.9.2)
 
 ## v1.9.3
 
@@ -1047,13 +1049,13 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bug fixes:
   - Fixed `FlowPlots2D` state selection for multi-height inputs
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.3](https://github.com/FraunhoferIWES/foxes/commits/v1.9.3)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.2...v1.9.3](https://github.com/FraunhoferIWES/foxes/compare/v1.9.2...v1.9.3)
 
 ## v1.9.4
 
 - Issue with PyPI on release v1.9.3, same code base
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.4](https://github.com/FraunhoferIWES/foxes/commits/v1.9.4)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.3...v1.9.4](https://github.com/FraunhoferIWES/foxes/compare/v1.9.3...v1.9.4)
 
 ## v1.9.5
 
@@ -1063,7 +1065,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Fixed state-subset calculations with point data that was already subset by
     preserving selected state coordinates during engine input preparation
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.5](https://github.com/FraunhoferIWES/foxes/commits/v1.9.5)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.4...v1.9.5](https://github.com/FraunhoferIWES/foxes/compare/v1.9.4...v1.9.5)
 
 ## v1.9.6
 
@@ -1098,7 +1100,7 @@ This major version introduces the concept of `Engines` which handle the chunking
     direction-only wind data
   - Fixed population-state ordering and conversion to population results
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.6](https://github.com/FraunhoferIWES/foxes/commits/v1.9.6)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.5...v1.9.6](https://github.com/FraunhoferIWES/foxes/compare/v1.9.5...v1.9.6)
 
 ## v1.9.7
 
@@ -1146,7 +1148,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Tests: Added serial regressions for CFD extrapolation, NaN masking, and
     binned meso/micro plots
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.7](https://github.com/FraunhoferIWES/foxes/commits/v1.9.7)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.6...v1.9.7](https://github.com/FraunhoferIWES/foxes/compare/v1.9.6...v1.9.7)
 
 ## v1.9.8
 
@@ -1172,7 +1174,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - `PowerMask`: Smoothed near-rated boosts and bounded thrust at the Betz
     induction limit instead of producing discontinuous or nonfinite values (#26)
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.8](https://github.com/FraunhoferIWES/foxes/commits/v1.9.8)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.7...v1.9.8](https://github.com/FraunhoferIWES/foxes/compare/v1.9.7...v1.9.8)
 
 ## v1.9.9
 
@@ -1187,7 +1189,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Bug fixes:
   - `MesoMicroField` and `SectorSimRefPointField`: Preserved CFD-sector identity and corrected weights when blending is disabled.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.9.9](https://github.com/FraunhoferIWES/foxes/commits/v1.9.9)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.8...v1.9.9](https://github.com/FraunhoferIWES/foxes/compare/v1.9.8...v1.9.9)
 
 ## v1.10.0
 
@@ -1247,7 +1249,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Point calculations: Fixed state-dependent coordinates and timeline wake
     history across chunks.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.10.0](https://github.com/FraunhoferIWES/foxes/commits/v1.10.0)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.9.9...v1.10.0](https://github.com/FraunhoferIWES/foxes/compare/v1.9.9...v1.10.0)
 
 ## v1.10.1
 
@@ -1296,6 +1298,7 @@ This major version introduces the concept of `Engines` which handle the chunking
     and clarified rotor positions in the yawed-wake example.
   - Documented layout CSV import and export and ambient CSV and NetCDF
     inputs. Moved the layout JSON schema to the Inputs guide.
+  - Updated full changelog links to compare release commits.
 - Development:
   - Require single inheritance and main-thread figure output. Check dependency
     floors and refresh the dependency export before release.
@@ -1303,4 +1306,4 @@ This major version introduces the concept of `Engines` which handle the chunking
     instead of aborting. It avoids Slurm submissions and releases closed
     figures before starting workers.
 
-**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/commits/v1.10.1](https://github.com/FraunhoferIWES/foxes/commits/v1.10.1)
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.0...v1.10.1](https://github.com/FraunhoferIWES/foxes/compare/v1.10.0...v1.10.1)

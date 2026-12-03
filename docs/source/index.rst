@@ -5,7 +5,8 @@
 .. versionadded:: 1.10.1
     Farm/farms/cluster results can be written to chunked, calendar-period,
     or count-based NetCDF files, and now also to a single NetCDF file
-    via the `FarmResultsWriter`_ and `PointResultsWriter`_ classes.
+    via the :py:class:`~foxes.models.outputs.FarmResultsWriter` and
+    :py:class:`~foxes.models.outputs.PointResultsWriter` classes.
 
 .. versionchanged:: 1.10.1
     Important bug fix concerning the TI calculation from TKE fields
