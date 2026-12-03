@@ -45,6 +45,4 @@ See the :doc:`Models guide <models>` for available model choices and the
 :doc:`algorithm API <api_algorithms>` for defaults and algorithm-specific
 parameters.
 
-See the :ref:`calculation lifecycle <calculation-lifecycle>` for how to run
-the algorithm and reuse its results. For runnable examples, see the
-:ref:`example notebooks <example-notebooks>`.
+For runnable examples, see the :ref:`example notebooks <example-notebooks>`.

@@ -7,9 +7,10 @@ Every *foxes* case needs at least the following two inputs from the user in orde
 to be able to run: :ref:`Wind farm layouts <wind-farm-layouts>` and
 :ref:`Ambient inflow states <ambient-inflow-states>`.
 
-Additionally, the applied models might need additional data, for example the power
-and thrust curves of the selected turbine types. See the :doc:`Models <models>` section for
-additional information on how to provide such inputs.
+Some models need additional data. For example, ``PCtFile`` reads one row per
+wind speed from a turbine curve CSV, with columns ``ws`` (m/s), ``P`` (in the
+configured power unit) and ``ct`` (dimensionless) by default. See
+:ref:`turbine-types` for a configuration example and other curve formats.
 
 .. _wind-farm-layouts:
 
@@ -31,14 +32,44 @@ code design choice.
 Wind turbines are added to the wind farm, usually by calling one of the functions
 of the sub-package :doc:`foxes.input.farm_layout <_autoapi/foxes/input/farm_layout/index>`. Typical choices are:
 
-* :func:`add_from_csv<foxes.input.farm_layout.add_from_csv>`: Reads a *csv* file, in which each row describes one turbine (also accepts a pandas *DataFrame* instead of the file),
-* :func:`add_from_file<foxes.input.farm_layout.add_from_file>`: Similarly, additionally also accepting *json* inputs,
+* :func:`add_from_csv<foxes.input.farm_layout.add_from_csv>`: Reads a :ref:`farm-layout-csv` file or a pandas *DataFrame*,
+* :func:`add_from_file<foxes.input.farm_layout.add_from_file>`: Selects the CSV or :ref:`farm-layout-json` reader by file suffix,
 * :func:`add_from_wrf<foxes.input.farm_layout.add_from_wrf>`: Reads a WRF wind farm input folder, optionally with turbine files in TBL format,
 * :func:`add_grid<foxes.input.farm_layout.add_grid>`: Adds a regular grid of turbines with identical properties,
 * :func:`add_row<foxes.input.farm_layout.add_row>`: Adds a row of turbines with identical properties.
 * :func:`add_random<foxes.input.farm_layout.add_random>`: Adds turbines at random positions with identical properties.
 
-A typical example might look like this, see the :doc:`Examples <examples>` page for more examples:
+It is also possible to manually add a single turbine to the wind farm. For doing so,
+plug an object of the :class:`Turbine<foxes.core.turbine.Turbine>` class into the
+:meth:`add_turbine<foxes.core.WindFarm.add_turbine>` function of the
+:class:`WindFarm<foxes.core.wind_farm.WindFarm>` class.
+
+The ``turbine_models`` argument is a list of :ref:`Turbine models <turbine-models>`
+named in the ModelBook. The CSV and JSON readers can also read per-turbine model
+names from the file.
+
+.. _farm-layout-csv:
+
+Farm layout CSV
+^^^^^^^^^^^^^^^
+
+CSV is the standard layout format. Use a header row and one row per turbine.
+The required columns default to
+``x`` and ``y`` and contain planar coordinates in metres (not longitude and
+latitude). Use ``col_x`` and ``col_y`` for other column names. Optional
+columns can supply a turbine name (``col_name``), ID (``col_id``), hub
+height (``col_H``) and rotor diameter (``col_D``), with heights and diameters
+in metres. The reader uses those optional columns only when configured.
+
+For example, save this as ``farm_layout.csv``:
+
+.. code-block:: text
+
+    x,y,H
+    432890.0,5872738.0,90
+    433390.0,5872738.0,90
+
+Then read it with:
 
     .. code-block:: python
 
@@ -51,14 +82,80 @@ A typical example might look like this, see the :doc:`Examples <examples>` page 
             turbine_models=["NREL5MW"],
         )
 
-It is also possible to manually add a single turbine to the wind farm. For doing so,
-plug an object of the :class:`Turbine<foxes.core.turbine.Turbine>` class into the
-:meth:`add_turbine<foxes.core.WindFarm.add_turbine>` function of the
-:class:`WindFarm<foxes.core.wind_farm.WindFarm>` class.
+To read a file created by ``FarmLayoutOutput(operation="write_csv")``,
+use ``col_name="name"``, ``col_H="h"`` and ``col_D="D"`` to load the
+exported names and dimensions. The exported ``index`` is the row position,
+not the original turbine ID. Supply ``turbine_models`` or map a turbine type
+column with ``col_turbine_type``.
 
-Any of the above functions for adding turbines requires a parameter *turbine_models*,
-which expects a list of strings that represent the names of the
-:ref:`Turbine models <turbine-models>` as appearing in the ModelBook object.
+.. _farm-layout-json:
+
+Farm layout JSON
+^^^^^^^^^^^^^^^^
+
+As an alternative to CSV, use :func:`add_from_json<foxes.input.farm_layout.add_from_json>`
+or ``add_from_file`` to read a ``.json`` layout. The single top-level key is
+the farm name. The keys under ``turbines`` are consecutive stringified positions
+starting at ``"0"``. FOXES reads the records in numeric position order,
+regardless of their order in the file. Position keys are independent of
+turbine IDs and names, so duplicate names are preserved. ``UTMX`` and
+``UTMY`` contain projected coordinates in metres.
+
+.. code-block:: json
+
+   {
+     "Example farm": {
+       "turbines": {
+         "0": {"id": 12, "name": "T01", "UTMX": 432890.0, "UTMY": 5872738.0},
+         "1": {"id": 4, "name": "T01", "UTMX": 433390.0, "UTMY": 5872738.0}
+       }
+     }
+   }
+
+JSON Schema for the layout file:
+
+.. code-block:: json
+
+   {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "minProperties": 1,
+     "maxProperties": 1,
+     "additionalProperties": {
+       "type": "object",
+       "required": ["turbines"],
+       "properties": {
+         "turbines": {
+           "type": "object",
+           "propertyNames": {"pattern": "^(0|[1-9][0-9]*)$"},
+           "additionalProperties": {
+             "type": "object",
+             "required": ["id", "name", "UTMX", "UTMY"],
+             "properties": {
+               "id": {"type": "integer"},
+               "name": {"type": "string"},
+               "UTMX": {"type": "number"},
+               "UTMY": {"type": "number"},
+               "D": {"type": "number"},
+               "H": {"type": "number"},
+               "turbine_models": {"type": "array", "items": {"type": "string"}}
+             }
+           }
+         }
+       }
+     }
+   }
+
+``add_from_json`` also checks that positions are consecutive and coordinates
+and dimensions are finite. Write IDs without fractional or exponent notation.
+The reader accepts optional rotor diameter ``D`` and hub height ``H`` in metres
+and a list of ``turbine_models`` names. The :ref:`farm-layout-export` writes
+only ``id``, ``name``, ``UTMX`` and ``UTMY`` for each turbine.
+
+Legacy files keyed by turbine name are rejected, even when those names are
+numeric. To convert a legacy file, move each name key into its record's
+``name`` field, rekey the records by consecutive position, and put the
+records under ``turbines`` inside the farm object.
 
 .. _ambient-inflow-states:
 
@@ -84,6 +181,72 @@ The full list of currently implemented ambient states can be found in the
 * :class:`OnePointFlowTimeseries<foxes.input.states.one_point_flow.OnePointFlowTimeseries>`: Horizontally homogeneous data translated into inhomogeneous flow,
 * :class:`WeibullSectors<foxes.input.states.weibull_sectors.WeibullSectors>`: Spatially homogeneous Weibull wind speed distributions organized in wind direction sectors.
 * :class:`WRGStates<foxes.input.states.wrg_states.WRGStates>`: Wind resource data, i.e., a regular grid of wind roses expressed via Weibull parameters
+
+Ambient inflow CSV
+^^^^^^^^^^^^^^^^^^
+
+For ``StatesTable`` and ``Timeseries``, use a header row and one row per
+state. The first column is the state label by default; ``Timeseries`` parses
+it as a timestamp. Provide columns for the variables you request in
+``output_vars``, unless they are supplied by ``fixed_vars`` or a profile.
+Column names match FOXES variable names by default. Use ``var2col`` to map
+FOXES variable names to other headers and ``read_pars`` to override the CSV
+reading options. An optional ``weight`` column gives one weight per state.
+
+For example, a ``Timeseries`` with ``output_vars=["WS", "WD", "TI", "RHO"]``
+can read:
+
+.. code-block:: text
+
+    time,WS,WD,TI,RHO
+    2026-01-01 00:00:00,8.0,270,0.08,1.225
+    2026-01-01 00:10:00,9.0,275,0.09,1.225
+
+``WS`` is in m/s, ``WD`` is the meteorological direction in degrees (wind
+coming from), ``TI`` is a fraction, and ``RHO`` is in kg/m³.
+
+``MultiHeightTimeseries`` uses the same timestamp index. With
+``heights=[50, 100]``, a height-dependent variable such as wind speed uses
+columns ``WS-50`` and ``WS-100`` (heights in metres). An unsuffixed column,
+such as ``RHO``, supplies one value per timestamp at all heights.
+``OnePointFlowTimeseries`` uses the ``Timeseries`` table format and takes the
+reference location separately as ``ref_xy``.
+
+``WeibullSectors`` uses one row per direction sector with columns ``WD``,
+``Weibull_A`` (scale in m/s), ``Weibull_k`` (shape) and ``weight`` (sector
+weight). Set ``read_pars={"index_col": "WD"}`` to use the sector bearings
+as the index, and supply wind-speed bin edges in ``ws_bins``.
+
+Ambient inflow NetCDF
+^^^^^^^^^^^^^^^^^^^^^
+
+* ``MultiHeightNCTimeseries`` expects one-dimensional time and height
+  coordinates, named ``time`` and ``H`` by default (override with
+  ``time_coord`` and ``h_coord``). Height-dependent variables such as ``WS``
+  and ``WD`` must have dimensions ``(time, H)`` in that order. Variables
+  that are uniform across heights, such as ``RHO`` in some datasets, and
+  optional ``weight`` values have dimensions ``(time,)``. Use ``var2col``
+  to map FOXES names to NetCDF variable names.
+* ``FieldData`` uses one-dimensional axes for a regular horizontal grid.
+  Its default coordinate names are ``Time``, ``height``, ``UTMY`` and
+  ``UTMX``, with projected coordinates and heights in metres. A
+  height-dependent wind field can use dimensions
+  ``(Time, height, UTMY, UTMX)``. For a field with no height axis, set
+  ``h_coord=None`` and use ``(Time, UTMY, UTMX)``. Coordinate names can be
+  changed with ``states_coord``, ``h_coord``, ``y_coord`` and ``x_coord``.
+  The default ``time_format`` parses strings such as ``2026-01-01_00:00:00``;
+  pass ``time_format=None`` if the coordinate is already decoded.
+  Use ``var2ncvar`` for data variables and ``weight_ncvar`` to specify a
+  weight variable.
+* ``SingleStateField`` uses the same regular-grid structure without a state
+  axis. The usual dimensions are ``(height, y, x)`` or ``(y, x)`` with
+  ``h_coord=None``.
+* ``NEWAStates`` reads NEWA-format WRF NetCDF with dimensions
+  ``(time, height, south_north, west_east)`` for wind fields and auxiliary
+  latitude and longitude arrays ``XLAT`` and ``XLON`` on the horizontal grid.
+* ``WeibullSectors`` reads ``Weibull_A``, ``Weibull_k`` and ``weight`` along
+  a ``WD`` coordinate. Use ``var2ncvar`` to map different names. Provide
+  speed-bin edges via ``ws_bins`` or a ``WS`` coordinate of bin centres.
 
 In-memory field inputs
 ^^^^^^^^^^^^^^^^^^^^^^

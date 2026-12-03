@@ -21,4 +21,5 @@ the new layout from legacy files with numeric turbine names.
 Both export and import use the same structure, also returned by
 `FarmLayoutOutput(operation="get_layout_dict")`. Legacy name-keyed files must
 be converted; the reader fails with instructions instead of guessing. The
-[outputs guide](../source/outputs.rst) describes the schema and conversion.
+[Inputs guide](../source/inputs.rst#farm-layout-json) describes the schema and
+conversion.

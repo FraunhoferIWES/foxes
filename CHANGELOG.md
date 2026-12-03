@@ -1292,9 +1292,10 @@ This major version introduces the concept of `Engines` which handle the chunking
   - `Iterative.calc_outputs()` no longer ignores state selections when
     calculating missing farm results.
 - Documentation:
-  - Added an Algorithms guide and a calculation diagram, simplified the
-    Outputs guide and gallery, and clarified rotor positions in the yawed-wake
-    example.
+  - Added an Algorithms guide, simplified the Outputs guide and gallery,
+    and clarified rotor positions in the yawed-wake example.
+  - Documented layout CSV import and export and ambient CSV and NetCDF
+    inputs. Moved the layout JSON schema to the Inputs guide.
 - Development:
   - Require single inheritance and main-thread figure output. Check dependency
     floors and refresh the dependency export before release.

@@ -82,8 +82,6 @@ For large flow grids, use ``calc_outputs`` with existing farm results or
 and points. To reduce the result size, select fewer fields, use a coarser
 grid, or request a state mean. See :ref:`writing-results` for file options
 that avoid keeping the entire result in memory.
-See the :ref:`calculation lifecycle <calculation-lifecycle>` for how these
-calls fit together.
 
 Output classes
 --------------
@@ -219,8 +217,22 @@ constructor options for the other output classes:
   ``TurbineTypeCurves`` show values across states and turbines, rotor sampling
   points, and the turbine type's power and thrust curves.
 
+.. _farm-layout-export:
+
 Farm layout export
 ^^^^^^^^^^^^^^^^^^
+
+Use ``FarmLayoutOutput(operation="write_csv")`` to export the layout table
+returned by ``get_dataframe``. The default filename is ``<farm.name>.csv``;
+to choose a different name, pass ``parameters={"file_name": "layout.csv"}``.
+The table has one row per turbine, with a positional ``index``, turbine
+``name``, projected ``x`` and ``y``, hub height ``h`` and rotor diameter ``D``.
+It also includes ``lon`` and ``lat`` when available. See
+:ref:`farm-layout-csv` for how to read it back.
+
+For JSON instead, use ``FarmLayoutOutput(operation="write_json")``. It
+writes the structure returned by ``get_layout_dict`` to ``<farm.name>.json``
+by default. See :ref:`farm-layout-json` for the format.
 
 Automatically sized layout plots use at most 16 million canvas pixels at
 the larger of the configured figure and save DPI. If this prevents the
@@ -229,69 +241,6 @@ smallest rotor from reaching four pixels on screen, FOXES warns. An explicit
 axes without closing their figure. For farms with geographic coordinates,
 ``write_xyh`` exports exactly ``lon lat x y h``: degrees for longitude and
 latitude, metres for projected coordinates and hub height.
-
-``FarmLayoutOutput(operation="write_json")`` writes the same structure returned
-by ``get_layout_dict``. The top-level key is the farm name. The keys under
-``turbines`` are consecutive stringified positions starting at ``"0"``.
-Import follows numeric position order, regardless of the ordering in the
-file. Position keys are independent of turbine IDs and names; duplicate names
-are preserved.
-
-.. code-block:: json
-
-   {
-     "Example farm": {
-       "turbines": {
-         "0": {"id": 12, "name": "T01", "UTMX": 432890.0, "UTMY": 5872738.0},
-         "1": {"id": 4, "name": "T01", "UTMX": 433390.0, "UTMY": 5872738.0}
-       }
-     }
-   }
-
-JSON Schema for the layout file:
-
-.. code-block:: json
-
-   {
-     "$schema": "https://json-schema.org/draft/2020-12/schema",
-     "type": "object",
-     "minProperties": 1,
-     "maxProperties": 1,
-     "additionalProperties": {
-       "type": "object",
-       "required": ["turbines"],
-       "properties": {
-         "turbines": {
-           "type": "object",
-           "propertyNames": {"pattern": "^(0|[1-9][0-9]*)$"},
-           "additionalProperties": {
-             "type": "object",
-             "required": ["id", "name", "UTMX", "UTMY"],
-             "properties": {
-               "id": {"type": "integer"},
-               "name": {"type": "string"},
-               "UTMX": {"type": "number"},
-               "UTMY": {"type": "number"},
-               "D": {"type": "number"},
-               "H": {"type": "number"},
-               "turbine_models": {"type": "array", "items": {"type": "string"}}
-             }
-           }
-         }
-       }
-     }
-   }
-
-``add_from_json`` also checks that positions are consecutive and coordinates
-and dimensions are finite. Write IDs without fractional or exponent notation.
-The exporter writes ``id``, ``name``, ``UTMX`` and ``UTMY``. The reader also
-accepts optional rotor diameter ``D`` and hub height ``H`` in metres and a
-list of ``turbine_models`` names; these are not written by the exporter.
-
-Legacy files keyed by turbine name are rejected, even when those names are
-numeric. To convert a legacy file, move each name key into its record's
-``name`` field, rekey the records by consecutive position, and put the
-records under ``turbines`` inside the farm object.
 
 .. _model-book-outputs:
 
