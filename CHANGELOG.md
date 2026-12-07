@@ -1328,6 +1328,8 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Documentation:
   - Cover every plotting output in the output gallery, demonstrate a model-book
     preset, and link output classes to their API reference.
+  - Show weighted and uniform horizontal sampling and user-defined rotor
+    points in the rotor model notebook.
 - Bug fixes:
   - Downwind now uses commanded yaw during rotor evaluation, resamples when
     the controller changes turbine pose, and preserves ambient results when

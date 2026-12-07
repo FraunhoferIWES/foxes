@@ -29,8 +29,11 @@ see the model book example.
 
 Rotor models
 ------------
-Rotor models evaluate the flow field at the rotor and compute ambient rotor equivalent quantities, for example the rotor averaged
-background wind speed. The list of available models and also rotor point visualizations can be found in the rotor model visualization example.
+Rotor models evaluate the flow field at the rotor and compute ambient rotor
+equivalent quantities, for example the rotor averaged background wind speed.
+See the :doc:`rotor model notebook <notebooks/rotor_models>` for plots
+comparing weighted and uniform horizontal sampling and an example of
+registering a custom rotor.
 
 Rotor-effective speeds use the commanded yaw and clip negative aggregate
 axial moments to zero. :class:`~foxes.models.rotor_models.line.VerticalLineRotor`
