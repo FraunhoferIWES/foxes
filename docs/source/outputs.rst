@@ -213,9 +213,11 @@ constructor options for the other output classes:
   wind-rose figures. Choose a turbine or a location for a frequency rose, use
   the native support rose for binned wind data, or colour wind bins by a
   quantity such as turbine efficiency.
-* ``StateTurbineMap``, ``StateTurbineTable``, ``RotorPointPlot`` and
-  ``TurbineTypeCurves`` show values across states and turbines, rotor sampling
-  points, and the turbine type's power and thrust curves.
+* ``StateTurbineMap`` shows a state-by-turbine heat map. Use ``StateTurbinePlot``
+  for one trace per selected turbine, or ``StateTurbineTable`` for the
+  underlying values.
+* ``RotorPointPlot`` shows rotor sampling points and ``TurbineTypeCurves``
+  plots the turbine type's power and thrust curves.
 
 .. _farm-layout-export:
 

@@ -1,3 +1,5 @@
+"""Vertical and horizontal rotor quadrature using disc-strip weights."""
+
 from __future__ import annotations
 
 from abc import abstractmethod
@@ -162,7 +164,7 @@ class _LineRotor(RotorModel):
 
 
 class VerticalLineRotor(_LineRotor):
-    """Sample a vertical line through the rotor centre, one point per horizontal strip."""
+    """Vertical rotor quadrature with one point per horizontal disc strip."""
 
     @property
     def _line_axis(self) -> int:
@@ -170,7 +172,7 @@ class VerticalLineRotor(_LineRotor):
 
 
 class HorizontalLineRotor(_LineRotor):
-    """Sample a horizontal line through the rotor centre, one point per vertical strip.
+    """Horizontal rotor quadrature with one point per vertical disc strip.
 
     The line runs side to side in the rotor plane and turns with nacelle yaw.
     """

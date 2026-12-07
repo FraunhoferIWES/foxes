@@ -102,8 +102,9 @@ available in the `notebooks <https://github.com/FraunhoferIWES/foxes/tree/main/n
 folder of the `foxes <https://github.com/FraunhoferIWES/foxes>`_ github repository.
 
 Start with the :doc:`output gallery <notebooks/outputs>` to see layouts, heat
-maps, wind roses, turbine and rotor plots, wake slices, and movies. It uses a
-small synthetic wind farm so you can run it without downloading wind data.
+maps, turbine traces, wind roses, turbine and rotor plots, wake slices, and
+movies. It uses a small synthetic wind farm so you can run it without
+downloading wind data.
 See the :doc:`Outputs guide <outputs>` for numerical results and NetCDF files.
 
 The dynamic-wake, timelines and sequential notebooks show how to animate

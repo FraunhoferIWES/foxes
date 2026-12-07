@@ -340,7 +340,7 @@ locket==1.0.0
     #   partd
 lxml==6.1.3
     # via lxml-html-clean
-lxml-html-clean==0.4.6
+lxml-html-clean==0.4.7
     # via foxes
 markdown-it-py==3.0.0 ; python_full_version < '3.11'
     # via

@@ -1310,49 +1310,44 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.2
 
-- Add an opt-in `--dynamic_yaw` mode to the `dyn_wakes` example to animate
-  the notebook's oscillating turbine yaw and wake deflection.
-- Retain yaw misalignment in the `dyn_wakes` animation flow calculation so
-  wake deflection is visible with the default result selection.
-- Restore the standalone REWS traces in `dyn_wakes` with `StateTurbinePlot`,
-  available as `state_turbine_plot` in the model book.
-- Align `timelines` with the `dyn_wakes` CLI. Default to REWS plots and make
-  animations opt-in in the timelines and sequential examples.
-- Fix turbine curve lookups so air-density and yaw corrections no longer
-  overwrite the rotor-effective wind speed or compound across power and thrust.
-- Correct turbine-type rated power, rotor-diameter overrides, cut-in smoothing,
-  and power/thrust lookup bounds. Fix curve metadata and table parsing, and
-  avoid redundant interpolation for matching lookup speeds.
-- Keep Iterative cut-in curves local to the calculation, refresh inferred
-  ratings on reload, and preserve explicit ratings. Use consistent power units
-  for cut-in smoothing and include interpolated Cp peaks in inferred ratings.
-- Refresh TBL curves and rated power on reload, reject invalid reference
-  densities, and keep missing lookup inputs separate from bounds errors.
-- Reuse prepared 2D interpolators, support one-cell linear tables, and make
-  turbine curve cleanup safe to repeat.
 - Rotor models:
-  - Keep Sequential yaw updates tied to turbine identity and refresh rotor
-    samples when a Downwind controller changes the target pose. Keep source
-    snapshots only for controllers that declare pose updates, and replay wakes
-    only when wake target points or ambient inputs change.
-  - Preserve direct-infusion state weights and turbine order. Cache explicit
-    quadrature weights and reject missing turbine-required rotor moments early.
-  - Move weighted grid samples from outside centres to in-disc overlap
-    centroids. Add `ExplicitRotor` for user-supplied points and weights.
-  - Avoid repeated turbine-type scans and reduce temporary arrays during
-    rotor-moment evaluation.
-  - Apply commanded yaw before rotor evaluation and preserve ambient results
-    during single-turbine updates.
-  - Make rotor presets reusable across different states, fix direct-infusion
-    slices, and clip negative aggregate REWS consistently across rotors.
-  - Reuse supplied rotor geometry or build only the selected turbine's
-    points. Validate quadrature counts, limit grid sampling to boundary
-    cells, and use exact strip-area weights for line rotors.
-  - Rename the vertical sampling model to `VerticalLineRotor` (`vertical<N>`)
-    and add `HorizontalLineRotor` (`horizontal<N>`). Both also have `_raw`
-    model-book variants for uniform weights.
+  - Replace `LevelRotor` and `level<N>` with `VerticalLineRotor` and
+    `vertical<N>`. Add `HorizontalLineRotor` (`horizontal<N>`). Both use
+    exact disc-strip weights and offer `_raw` variants for uniform weights.
+  - Add `ExplicitRotor` for user-supplied sampling points and weights.
+- Outputs:
+  - Add `StateTurbinePlot` (in model book: `state_turbine_plot`) to trace a farm
+    variable over states for selected turbines.
 - Inputs:
   - `eww2foxes` defaults to the latest EuroWindWakes release on Zenodo, supports
     listing and pinning versions, and stores each release in its own directory.
+- Examples:
+  - Plot REWS traces by default in the `dyn_wakes`, `timelines`, and Sequential
+    examples, with animations available on request.
+  - Add opt-in oscillating yaw to `dyn_wakes`, `timelines`, and `sequential`.
+- Bug fixes:
+  - Downwind now uses commanded yaw during rotor evaluation, resamples when
+    the controller changes turbine pose, and preserves ambient results when
+    updating a single turbine.
+  - Iterative cut-in smoothing no longer changes curves shared with other
+    calculations. Fixed runs without a convergence criterion, including
+    dynamic wakes and timelines.
+  - Fixed weighted grid samples outside the rotor disc, negative aggregate
+    rotor-effective speeds, and rotor presets retaining fields from prior
+    states. Direct infusion preserves turbine order and state weights during
+    sliced calculations.
+  - Fixed air-density and yaw corrections overwriting the reported
+    rotor-effective wind speed or carrying over from power to thrust lookups.
+  - Fixed turbine curve metadata and TBL parsing, rotor-diameter overrides,
+    and cut-in smoothing across power units. Reloading curves now updates
+    inferred ratings without changing explicit ratings, and Cp-based ratings
+    account for power peaks between tabulated speeds.
+  - Fixed power and thrust lookup bounds and one-cell linear interpolation.
+    Missing inputs no longer trigger bounds errors, invalid reference densities
+    are rejected, and turbine curves can be cleaned up more than once.
+  - Fixed Sequential yaw control to use ambient hub wind and keep one history
+    update per state and physical turbine, even when turbine order changes.
+  - Fixed dynamic-wake animations losing wake deflection when the default
+    result selection omitted yaw misalignment.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2](https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2)

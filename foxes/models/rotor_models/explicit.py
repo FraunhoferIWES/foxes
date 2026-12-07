@@ -1,3 +1,5 @@
+"""Rotor quadrature with caller-defined sampling points."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -11,7 +13,13 @@ from foxes.core import RotorModel
 
 
 class ExplicitRotor(RotorModel):
-    """Rotor quadrature with user-supplied design points and weights."""
+    """Rotor quadrature with user-supplied design points and weights.
+
+    Raises
+    ------
+    ValueError
+        If the points or weights do not satisfy the stated constraints.
+    """
 
     def __init__(self, points: ArrayLike, weights: ArrayLike, **kwargs: Any) -> None:
         """
@@ -26,11 +34,6 @@ class ExplicitRotor(RotorModel):
             sum to one. At least one point is required.
         kwargs
             Additional parameters for :class:`~foxes.core.rotor_model.RotorModel`.
-
-        Raises
-        ------
-        ValueError
-            If the points or weights do not satisfy the stated constraints.
         """
         super().__init__(**kwargs)
         self._points = np.array(points, dtype=config.dtype_double, copy=True)

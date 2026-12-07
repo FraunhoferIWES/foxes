@@ -25,7 +25,16 @@ if TYPE_CHECKING:
 
 
 class StateTurbinePlot(StateTurbineTable):
-    """Plot one farm variable against zero-based state position for each turbine."""
+    """Line plot of a farm variable against zero-based state position.
+
+    Each selected turbine has a trace. With supplied farm results, the state
+    axis follows the order of the supplied dataset, not its state labels.
+
+    Raises
+    ------
+    ValueError
+        If the turbine positions are empty or not nonnegative integers.
+    """
 
     def __init__(
         self,

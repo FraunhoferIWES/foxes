@@ -345,7 +345,20 @@ audit:
 | Tornado | 6.5.9 | `doc`, `test`, `dev` | [GHSA-3hv7-mjh2-fv65](https://github.com/advisories/GHSA-3hv7-mjh2-fv65), [GHSA-c2m8-h5v5-343r](https://github.com/advisories/GHSA-c2m8-h5v5-343r), [GHSA-chx6-46f5-w4vp](https://github.com/advisories/GHSA-chx6-46f5-w4vp) |
 
 Dask also requires >=2026.1.0 to align with the patched Distributed release.
-The existing setuptools >=84.0.0 build and extra requirements remain unchanged.
+
+The 2026-12-07 audit raised three floors without changing Python support:
+
+| Dependency | Minimum | Scope | Advisories |
+|---|---|---|---|
+| lxml-html-clean | 0.4.7 | `doc` | [GHSA-5gvf-7wqf-r4cv](https://github.com/advisories/GHSA-5gvf-7wqf-r4cv), [GHSA-vfhw-gfwp-vxfj](https://github.com/advisories/GHSA-vfhw-gfwp-vxfj) |
+| nbconvert | 7.17.2 | `dev`, `doc`, `test` | [GHSA-pjvx-prjx-h659](https://github.com/advisories/GHSA-pjvx-prjx-h659) |
+| setuptools | 84.1.0 | Build, `dask`, `doc` | [GHSA-xmj3-9gf7-h52w](https://github.com/advisories/GHSA-xmj3-9gf7-h52w) |
+
+The audit also found affected Pillow and Tornado releases in `dev`, `doc`,
+and `test`. The first versions that address all findings, Pillow 13.0.0 and
+Tornado 6.6.1, require Python 3.11 or newer. This remains a release blocker
+for those extras on Python 3.10; no exception has been approved.
+
 These declarations do not replace an audit of a resolved environment: transitive
 dependencies, native libraries, and later advisories remain outside this check.
 
@@ -453,13 +466,19 @@ tests contradict it.
   (for example `- Core:`), with individual changes as indented list items.
   Do not use Markdown subheadings for categories. Report each changed class
   at most once, remove implementation-level detail, and verify every claim
-  against the code and the `main` release baseline. List all release bug fixes.
+  against the code and the `main` release baseline. List all release bug fixes
+  under a dedicated `- Bug fixes:` category when the release contains fixes.
+  Describe what was wrong and what now works; do not present corrections as
+  new features, even when a fix is significant.
 - Review every `docs/source/` page for accuracy, precision, and working links
   and references. Make user-facing guides easy to follow: lead with common
   tasks and simple examples, and keep implementation detail and narrow
-  scenarios in the relevant reference or developer guide. Replace outdated
-  `versionadded` and `versionchanged` entries on `index.rst` with no more than
-  three entries for the release.
+  scenarios in the relevant reference or developer guide.
+- In [the documentation index](source/index.rst), replace outdated
+  `versionadded` and `versionchanged` entries with at most three highlights
+  for the current release. Reserve them for major new features, other changes
+  that matter to users, and public API changes such as renames. List minor bug
+  fixes in the changelog instead.
 - Check that the [output notebook](../notebooks/outputs.ipynb) shows every
   public visual output type with a short, runnable example and a brief
   explanation of what to look for.
@@ -789,9 +808,10 @@ runs. See [ADR-0023](adr/0023-in-process-example-runs.md).
 Execute the user-oriented output notebook with
 `uv run pytest --nbmake notebooks/outputs.ipynb --nbmake-timeout=300 -q`.
 It is a visual gallery using 288 synthetic weighted wind cases, 12 public-curve
-turbines and one process engine reused throughout. Examples cover efficiency layouts/maps,
-turbine, point, native support and binned-value wind roses, horizontal/vertical
-wake fields, turbine curves, rotor sampling and two embedded GIFs.
+turbines and one process engine reused throughout. Examples cover efficiency
+layouts/maps, turbine REWS traces, turbine, point, native support and binned-value
+wind roses, horizontal/vertical wake fields, turbine curves, rotor sampling and
+two embedded GIFs.
 Horizontal maps and animations use 240-by-160 grids;
 vertical maps use 240-by-100 grids. Flow examples select individual cases, and
 the movies select 24 independent steady states rather than a time history.

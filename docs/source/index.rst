@@ -2,15 +2,19 @@
 .. image:: ../../Logo_FOXES.svg
     :align: center
 
-.. versionadded:: 1.10.1
-    Farm/farms/cluster results can be written to chunked, calendar-period,
-    or count-based NetCDF files, and now also to a single NetCDF file
-    via the :py:class:`~foxes.models.outputs.FarmResultsWriter` and
-    :py:class:`~foxes.models.outputs.PointResultsWriter` classes.
+.. versionadded:: 1.10.2
+    Plot a farm variable across states for selected turbines with
+    :py:class:`~foxes.models.outputs.StateTurbinePlot`.
 
-.. versionchanged:: 1.10.1
-    Important bug fix concerning the TI calculation from TKE fields
-    of WRF results.
+.. versionchanged:: 1.10.2
+    Replace ``LevelRotor`` with ``VerticalLineRotor`` and use
+    ``vertical<N>`` instead of ``level<N>`` in the model book. Use
+    ``horizontal<N>`` to sample across the rotor at hub height.
+
+.. versionadded:: 1.10.2
+    Supply your own rotor sampling points and weights with
+    :py:class:`~foxes.models.rotor_models.explicit.ExplicitRotor`. See
+    :ref:`rotor-models` for setup.
 
 Welcome to FOXES
 ================
