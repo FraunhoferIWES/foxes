@@ -43,7 +43,7 @@ Choose the calculation function based on the inputs you already have:
       - Reuse supplied results and calculate missing farm/point inputs when needed.
       - Use the supplied point results or the locations requested by an output.
 
-Pass a name from :class:`ModelBook.outputs <foxes.models.model_book.ModelBook>`,
+Pass a name from :attr:`ModelBook.outputs <foxes.models.model_book.ModelBook.outputs>`,
 a configured output instance, or a list of names and instances. For example,
 the default farm output returns an ``xarray.Dataset``:
 
@@ -71,8 +71,10 @@ the results are in the files. Pass ``None`` or an empty list to collect no
 outputs.
 
 To keep only ambient values for fields such as power or wind speed, set
-``ambient_vars=True, waked_vars=False`` on ``FarmResultsOutput`` or
-``PointResultsOutput``. You can also name individual fields in ``variables``,
+``ambient_vars=True, waked_vars=False`` on
+:class:`~foxes.models.outputs.farm_results.FarmResultsOutput` or
+:class:`~foxes.models.outputs.point_results.PointResultsOutput`.
+You can also name individual fields in ``variables``,
 for example ``PointResultsOutput(variables=[FV.AMB_WS])``. These choices
 filter the results; they do not turn off wake calculations. Use ``ambient=True``
 on the calculation call to skip wake effects.
@@ -95,15 +97,14 @@ available through a preset. Configure an instance, then pass it to
 Farm results
 ^^^^^^^^^^^^
 
-Use :class:`FarmResultsOutput
-<foxes.models.outputs.farm_results.FarmResultsOutput>` to collect selected
-fields as an ``xarray.Dataset``. Without aggregation, physical fields have
+Use :class:`~foxes.models.outputs.farm_results.FarmResultsOutput` to collect
+selected fields as an ``xarray.Dataset``. Without aggregation, physical fields have
 dimensions ``(state, turbine)`` and retain the original turbine order. Known
 variables include their units.
 
 To write the selected results into one NetCDF file instead, use
-``FarmResultsWriter``. It supports the same turbine and weighted state
-aggregations:
+:class:`~foxes.models.outputs.farm_results_writers.FarmResultsWriter`.
+It supports the same turbine and weighted state aggregations:
 
     .. code-block:: python
 
@@ -128,9 +129,8 @@ power output, ``farm_results_P_write`` writes ``farm_results_P.nc``.
 Point results
 ^^^^^^^^^^^^^
 
-Use :class:`PointResultsOutput
-<foxes.models.outputs.point_results.PointResultsOutput>` with ``calc_points``
-to collect flow fields at supplied coordinates:
+Use :class:`~foxes.models.outputs.point_results.PointResultsOutput` with
+``calc_points`` to collect flow fields at supplied coordinates:
 
     .. code-block:: python
 
@@ -149,7 +149,9 @@ Unaggregated point collectors return ``(state, point)`` fields in supplied
 order, regardless of the calculation function or result name. They retain
 the first position within each target. Static coordinates keep their
 ``(state, point)`` dimensions as read-only views; copy them before modifying
-them in place. Point writers return no dataset and use
+them in place. Point writers such as
+:class:`~foxes.models.outputs.point_results_writers.PointResultsWriter`
+return no dataset and use
 ``(state, target, target_point)`` in unaggregated NetCDF files to retain every
 position within a target. At ordinary evaluation points there is exactly
 one ``target_point``. Both collectors and writers
@@ -205,36 +207,54 @@ constructor options for the other output classes:
 
 * Farm and point result writers save a single NetCDF file or split results
   into several files. See :ref:`writing-results` for when to use each.
-* ``PointCalculator``, ``SliceData`` and ``SlicesData`` collect configured
-  point or flow-slice data. ``PointCalculator`` returns static ``x/y/z``
-  coordinates as one-dimensional point arrays. ``FlowPlots2D`` plots a flow slice.
-* ``FarmLayoutOutput``, ``RosePlotOutput``, ``StatesRosePlotOutput``,
-  ``SupportWindRosePlotOutput`` and ``WindRoseBinPlot`` create layout and
-  wind-rose figures. Choose a turbine or a location for a frequency rose, use
-  the native support rose for binned wind data, or colour wind bins by a
-  quantity such as turbine efficiency.
-* ``StateTurbineMap`` shows a state-by-turbine heat map. Use ``StateTurbinePlot``
-  for one trace per selected turbine, or ``StateTurbineTable`` for the
+* :class:`~foxes.models.outputs.calc_points.PointCalculator` collects data at
+  configured points and returns static ``x/y/z`` coordinates as one-dimensional
+  arrays. :class:`~foxes.models.outputs.slice_data.SliceData` and
+  :class:`~foxes.models.outputs.slices_data.SlicesData` collect flow-slice data;
+  :class:`~foxes.models.outputs.flow_plots_2d.FlowPlots2D` plots a flow slice.
+* :class:`~foxes.models.outputs.farm_layout.FarmLayoutOutput` plots a farm layout.
+* :class:`~foxes.models.outputs.rose_plot.RosePlotOutput` plots a frequency rose
+  at a turbine or a point, and
+  :class:`~foxes.models.outputs.rose_plot.StatesRosePlotOutput` shows the
+  incoming wind at a point.
+  :class:`~foxes.models.outputs.support_wind_rose.SupportWindRosePlotOutput`
+  plots native frequencies for binned wind data, and
+  :class:`~foxes.models.outputs.rose_plot.WindRoseBinPlot` colours wind bins
+  by a quantity such as turbine efficiency.
+* :class:`~foxes.models.outputs.state_turbine_map.StateTurbineMap` shows a
+  state-by-turbine heat map. Use
+  :class:`~foxes.models.outputs.state_turbine_plot.StateTurbinePlot` for one
+  trace per selected turbine, or
+  :class:`~foxes.models.outputs.state_turbine_table.StateTurbineTable` for the
   underlying values.
-* ``RotorPointPlot`` shows rotor sampling points and ``TurbineTypeCurves``
-  plots the turbine type's power and thrust curves.
+* :class:`~foxes.models.outputs.rotor_point_plots.RotorPointPlot` shows rotor
+  sampling points and
+  :class:`~foxes.models.outputs.turbine_type_curves.TurbineTypeCurves` plots
+  the turbine type's power and thrust curves.
+* :class:`~foxes.models.outputs.flow_animations.FlowAnimation` writes a flow
+  animation, and
+  :class:`~foxes.models.outputs.flow_animations.FlowTurbineAnimation` adds
+  synchronized turbine traces. For custom Matplotlib animations outside the
+  calculation lifecycle, use :class:`~foxes.models.outputs.animator.Animator`.
 
 .. _farm-layout-export:
 
 Farm layout export
 ^^^^^^^^^^^^^^^^^^
 
-Use ``FarmLayoutOutput(operation="write_csv")`` to export the layout table
-returned by ``get_dataframe``. The default filename is ``<farm.name>.csv``;
-to choose a different name, pass ``parameters={"file_name": "layout.csv"}``.
+Set ``operation="write_csv"`` on
+:class:`~foxes.models.outputs.farm_layout.FarmLayoutOutput` to export the
+layout table returned by ``get_dataframe``. The default filename is
+``<farm.name>.csv``; to choose a different name, pass
+``parameters={"file_name": "layout.csv"}``.
 The table has one row per turbine, with a positional ``index``, turbine
 ``name``, projected ``x`` and ``y``, hub height ``h`` and rotor diameter ``D``.
 It also includes ``lon`` and ``lat`` when available. See
 :ref:`farm-layout-csv` for how to read it back.
 
-For JSON instead, use ``FarmLayoutOutput(operation="write_json")``. It
-writes the structure returned by ``get_layout_dict`` to ``<farm.name>.json``
-by default. See :ref:`farm-layout-json` for the format.
+For JSON instead, set ``operation="write_json"``. This writes the structure
+returned by ``get_layout_dict`` to ``<farm.name>.json`` by default. See
+:ref:`farm-layout-json` for the format.
 
 Automatically sized layout plots use at most 16 million canvas pixels at
 the larger of the configured figure and save DPI. If this prevents the
@@ -406,9 +426,10 @@ Common model-book entries include:
 * ``farm_layout`` for a farm layout; ``state_turbine_map`` and
   ``state_turbine_table`` for farm fields by state and turbine.
 * ``state_turbine_plot`` for line traces against zero-based state position.
-  ``StateTurbinePlot(turbines=[1, 4, 7])`` plots REWS for the specified turbine
-  indices and returns the Matplotlib axes. Pass ``variable`` to plot another
-  state-turbine field.
+  To select turbines, pass ``turbines=[1, 4, 7]`` to
+  :class:`~foxes.models.outputs.state_turbine_plot.StateTurbinePlot`.
+  It plots REWS for those turbine indices and returns the Matplotlib axes.
+  Pass ``variable`` to plot another state-turbine field.
 * ``rose_plot``, ``states_rose_plot``, ``support_rose_plot`` and
   ``wind_rose_bin_plot`` for wind-rose plots.
 * ``point_calculator``, ``rotor_point_plot`` and ``turbine_type_curves`` for
@@ -424,7 +445,7 @@ Choose a mean slice for a single view across wind cases, or a state slice or
 animation to see how the flow changes between cases. Flow animations use the
 same colour scale for every frame of a variable.
 
-Ready-made plotting entries display figures by default. For a headless run,
+Ready-made static plotting entries display figures by default. For a headless run,
 set ``show=False`` to suppress display while still creating figures. For flow
 plots and roses, use ``plot=False`` to return numerical results instead.
 See the :doc:`output model API <_autoapi/foxes/models/outputs/index>` for

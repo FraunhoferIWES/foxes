@@ -4,7 +4,7 @@
 
 .. versionadded:: 1.10.2
     Plot a farm variable across states for selected turbines with
-    :py:class:`~foxes.models.outputs.StateTurbinePlot`.
+    :py:class:`~foxes.models.outputs.state_turbine_plot.StateTurbinePlot`.
 
 .. versionchanged:: 1.10.2
     Replace ``LevelRotor`` with ``VerticalLineRotor`` and use

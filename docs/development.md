@@ -811,7 +811,8 @@ It is a visual gallery using 288 synthetic weighted wind cases, 12 public-curve
 turbines and one process engine reused throughout. Examples cover efficiency
 layouts/maps, turbine REWS traces, turbine, point, native support and binned-value
 wind roses, horizontal/vertical wake fields, turbine curves, rotor sampling and
-two embedded GIFs.
+two embedded GIFs. The native support rose uses a model-book preset, and a
+short custom animation demonstrates `Animator` outside the algorithm.
 Horizontal maps and animations use 240-by-160 grids;
 vertical maps use 240-by-100 grids. Flow examples select individual cases, and
 the movies select 24 independent steady states rather than a time history.
