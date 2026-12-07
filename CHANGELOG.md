@@ -1325,6 +1325,9 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Plot REWS traces by default in the `dyn_wakes`, `timelines`, and Sequential
     examples, with animations available on request.
   - Add opt-in oscillating yaw to `dyn_wakes`, `timelines`, and `sequential`.
+- Documentation:
+  - Cover every plotting output in the output gallery, demonstrate a model-book
+    preset, and link output classes to their API reference.
 - Bug fixes:
   - Downwind now uses commanded yaw during rotor evaluation, resamples when
     the controller changes turbine pose, and preserves ambient results when
