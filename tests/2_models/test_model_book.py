@@ -5,6 +5,7 @@ import pytest
 import foxes.variables as FV
 from foxes.models import ModelBook
 from foxes.models.outputs import FarmResultsOutput
+from foxes.models.rotor_models import GridRotor, HorizontalLineRotor, VerticalLineRotor
 from foxes.utils.factory import _parse_coefficient
 
 
@@ -47,16 +48,19 @@ def test_registries_and_presets_are_independent_between_books():
 
 
 @pytest.mark.parametrize(
-    "collection, name, count, reduce",
+    "name, rotor_type, count, reduce",
     [
-        ("rotor_models", "grid9", 3, True),
-        ("rotor_models", "grid9_raw", 3, False),
-        ("rotor_models", "level4", 4, True),
-        ("rotor_models", "level4_raw", 4, False),
+        ("grid9", GridRotor, 3, True),
+        ("grid9_raw", GridRotor, 3, False),
+        ("vertical4", VerticalLineRotor, 4, True),
+        ("vertical4_raw", VerticalLineRotor, 4, False),
+        ("horizontal4", HorizontalLineRotor, 4, True),
+        ("horizontal4_raw", HorizontalLineRotor, 4, False),
     ],
 )
-def test_quadrature_factory_tokens(collection, name, count, reduce):
-    model = ModelBook().sources[collection][name]
+def test_quadrature_factory_tokens(name, rotor_type, count, reduce):
+    model = ModelBook().rotor_models[name]
+    assert isinstance(model, rotor_type)
     assert model.n == count
     assert model.reduce is reduce
 
@@ -98,7 +102,7 @@ def test_model_book_contents_filter_models_and_factories(capsys):
     output = capsys.readouterr().out
     assert output.startswith("rotor_models\n")
     assert "grid<n2>" in output
-    assert "level<n>" not in output
+    assert "vertical<n>" not in output
     assert "wake_models\n" not in output
 
 

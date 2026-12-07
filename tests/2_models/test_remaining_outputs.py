@@ -32,6 +32,7 @@ from foxes.models.outputs import (
     SliceData,
     SlicesData,
     StateTurbineMap,
+    StateTurbinePlot,
     StateTurbineTable,
     StatesRosePlotOutput,
     TurbineTypeCurves,
@@ -494,6 +495,38 @@ def test_remaining_model_book_presets_execute(algorithm, name, tmp_path):
         result = algorithm.calc_farm(outputs=name)
     assert isinstance(result, xr.Dataset)
     assert "plt" not in algorithm.mbook.outputs
+
+
+def test_state_turbine_plot_reuses_supplied_results_and_axes(algorithm, monkeypatch):
+    field = xr.Dataset(
+        {FV.REWS: ((FC.STATE, FC.TURBINE), [[7.0, 6.0], [8.0, 7.0]])},
+        coords={FC.STATE: pd.date_range("2020", periods=2)},
+    )
+    name = "state_turbine_plot"
+    assert isinstance(algorithm.mbook.outputs[name], StateTurbinePlot)
+    fig, ax = plt.subplots()
+    options = {"ax": ax, "linestyle": "--"}
+    algorithm.mbook.outputs[name] = StateTurbinePlot(turbines=[1, 0], plot_pars=options)
+
+    def unexpected_calculation(*args, **kwargs):
+        pytest.fail("The plot must not rerun farm or point physics")
+
+    monkeypatch.setattr(algorithm, "calc_farm", unexpected_calculation)
+    monkeypatch.setattr(algorithm, "calc_points", unexpected_calculation)
+    try:
+        with foxes.Engine.new("numpy", verbosity=0):
+            result = algorithm.calc_outputs(outputs=name, farm_results=field)
+        assert result is ax
+        assert ax.get_xlabel() == "State"
+        assert ax.get_ylabel() == "REWS [m/s]"
+        assert [line.get_label() for line in ax.lines] == ["Turbine 1", "Turbine 0"]
+        for line, values in zip(ax.lines, [[6, 7], [7, 8]], strict=True):
+            np.testing.assert_array_equal(line.get_xdata(), [0, 1])
+            np.testing.assert_array_equal(line.get_ydata(), values)
+            assert line.get_linestyle() == "--"
+        assert options == {"ax": ax, "linestyle": "--"}
+    finally:
+        plt.close(fig)
 
 
 def test_layout_automatic_canvas_has_pixel_budget(algorithm):

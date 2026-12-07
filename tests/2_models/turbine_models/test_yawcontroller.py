@@ -24,13 +24,13 @@ def _build_algo(counter=0):
     states = SimpleNamespace(index=lambda: times, counter=counter)
     farm_results = {
         FV.YAW: DummySeries(np.zeros((2, 2), dtype=float)),
-        FV.AMB_WD: DummySeries(np.zeros((2, 2), dtype=float)),
-        FV.AMB_REWS: DummySeries(np.ones((2, 2), dtype=float)),
+        FV.AMB_HUB_WD: DummySeries(np.zeros((2, 2), dtype=float)),
+        FV.AMB_HUB_WS: DummySeries(np.ones((2, 2), dtype=float)),
     }
     return SimpleNamespace(
         n_turbines=2,
         states=states,
-        farm_results_downwind=farm_results,
+        farm_results=farm_results,
         store_model_data=lambda *args, **kwargs: None,
     )
 
@@ -42,16 +42,18 @@ def test_yawcontroller_first_step_sets_zero_yawm():
 
     fdata = FData(
         data={
-            FV.AMB_WD: np.array([[15.0, 30.0]], dtype=float),
-            FV.AMB_REWS: np.array([[8.0, 9.0]], dtype=float),
+            FV.AMB_HUB_WD: np.array([[15.0, 30.0]], dtype=float),
+            FV.AMB_HUB_WS: np.array([[8.0, 9.0]], dtype=float),
             FV.YAW: np.array([[20.0, 35.0]], dtype=float),
             FV.YAWM: np.array([[1.0, -2.0]], dtype=float),
+            FV.ORDER: np.array([[0, 1]]),
         },
         dims={
-            FV.AMB_WD: (FC.STATE, FC.TURBINE),
-            FV.AMB_REWS: (FC.STATE, FC.TURBINE),
+            FV.AMB_HUB_WD: (FC.STATE, FC.TURBINE),
+            FV.AMB_HUB_WS: (FC.STATE, FC.TURBINE),
             FV.YAW: (FC.STATE, FC.TURBINE),
             FV.YAWM: (FC.STATE, FC.TURBINE),
+            FV.ORDER: (FC.STATE, FC.TURBINE),
         },
     )
 
@@ -66,14 +68,14 @@ def test_yawcontroller_requires_single_state():
 
     fdata = FData(
         data={
-            FV.AMB_WD: np.zeros((2, 2), dtype=float),
-            FV.AMB_REWS: np.ones((2, 2), dtype=float),
+            FV.AMB_HUB_WD: np.zeros((2, 2), dtype=float),
+            FV.AMB_HUB_WS: np.ones((2, 2), dtype=float),
             FV.YAW: np.zeros((2, 2), dtype=float),
             FV.YAWM: np.zeros((2, 2), dtype=float),
         },
         dims={
-            FV.AMB_WD: (FC.STATE, FC.TURBINE),
-            FV.AMB_REWS: (FC.STATE, FC.TURBINE),
+            FV.AMB_HUB_WD: (FC.STATE, FC.TURBINE),
+            FV.AMB_HUB_WS: (FC.STATE, FC.TURBINE),
             FV.YAW: (FC.STATE, FC.TURBINE),
             FV.YAWM: (FC.STATE, FC.TURBINE),
         },

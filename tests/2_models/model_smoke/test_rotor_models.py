@@ -6,8 +6,10 @@ from _model_smoke_helpers import run_model_smoke
 MODEL_PATHS = [
     "foxes.models.rotor_models.centre:CentreRotor",
     "foxes.models.rotor_models.direct_infusion:DirectMDataInfusion",
+    "foxes.models.rotor_models.explicit:ExplicitRotor",
     "foxes.models.rotor_models.grid:GridRotor",
-    "foxes.models.rotor_models.levels:LevelRotor",
+    "foxes.models.rotor_models.line:VerticalLineRotor",
+    "foxes.models.rotor_models.line:HorizontalLineRotor",
 ]
 
 

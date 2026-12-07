@@ -1,5 +1,6 @@
 from pathlib import Path
 import inspect
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -46,7 +47,7 @@ def test():
     sfile = thisdir / "states.csv.gz"
     lfile = thisdir / "test_farm.csv"
     cases = [
-        ("grid400", "rotor_points", None),
+        ("reference_grid400", "rotor_points", None),
         ("grid4", "rotor_points", 0.15),
         ("grid9", "rotor_points", 0.07),
         ("centre", "axiwake5", 0.03),
@@ -62,6 +63,16 @@ def test():
             print(f"\nENTERING CASE {(rotor, pwake, lim)}\n")
 
             mbook = foxes.models.ModelBook()
+            if lim is None:
+                # Keep the grid400 reference coordinates behind these tolerances.
+                grid = foxes.models.rotor_models.GridRotor(20)
+                grid.initialize(SimpleNamespace())
+                points = grid.design_points().copy()
+                cells = np.floor((points[:, 1:] + 1.0) * grid.n / 2.0)
+                points[:, 1:] = -1.0 + 2.0 * (cells + 0.5) / grid.n
+                mbook.rotor_models[rotor] = foxes.models.rotor_models.ExplicitRotor(
+                    points, grid.rotor_point_weights()
+                )
             ttype = foxes.models.turbine_types.PCtFile(
                 data_source=tfile, var_ws_ct=FV.REWS, var_ws_P=FV.REWS
             )

@@ -3,9 +3,12 @@ import inspect
 
 import numpy as np
 import pandas as pd
+import pytest
 
 import foxes
 import foxes.variables as FV
+from foxes.models.outputs import FarmResultsOutput
+from foxes.models.turbine_types import FromLookupTable, PCtFile
 
 
 def _run_order_case(algo_type, turbine_types, wake_models, operating=None):
@@ -194,6 +197,79 @@ def test_iterative_max_it_final_run_regression():
 
     assert results.sizes["state"] == algo.n_states
     assert results.sizes["turbine"] == farm.n_turbines
+
+
+@pytest.mark.parametrize("engine", ["numpy", "process"])
+def test_iterative_uses_smoothed_curve_for_shared_turbine_type(engine):
+    book = foxes.ModelBook()
+    curve = pd.DataFrame({"ws": [5, 10], "P": [1000, 5000], "ct": [0.8, 0.6]})
+    book.turbine_types["test"] = PCtFile(curve, D=100, H=90)
+    farm = foxes.WindFarm()
+    for y in (0, 1000):
+        farm.add_turbine(foxes.Turbine([0, y], turbine_models=["test"]), verbosity=0)
+    states = foxes.input.states.SingleStateStates(ws=2.5, wd=270, ti=0.08, rho=1.225)
+    downwind = foxes.algorithms.Downwind(
+        farm, states, wake_models=[], mbook=book, verbosity=0
+    )
+    algo = foxes.algorithms.Iterative(
+        farm,
+        states,
+        wake_models=[],
+        mbook=book,
+        verbosity=0,
+        mod_cutin={"steps": 4, "a": 0.5},
+    )
+    with foxes.Engine.new(engine, n_procs=2, verbosity=0):
+        before = downwind.calc_farm(
+            finalize=False, outputs=FarmResultsOutput(variables=[FV.CT])
+        )
+        out = algo.calc_farm(
+            finalize=False, outputs=FarmResultsOutput(variables=[FV.CT, FV.P])
+        )
+        after = downwind.calc_farm(outputs=FarmResultsOutput(variables=[FV.CT]))
+
+    np.testing.assert_allclose(out[FV.CT], [[0.4, 0.4]])
+    np.testing.assert_array_equal(out[FV.P], [[0.0, 0.0]])
+    np.testing.assert_array_equal(before[FV.CT], [[0.0, 0.0]])
+    np.testing.assert_array_equal(after[FV.CT], before[FV.CT])
+
+
+def test_iterative_only_requires_cutin_support_for_explicit_requests():
+    book = foxes.ModelBook()
+    curve = pd.DataFrame({FV.REWS: [0, 10], FV.P: [0, 1000], FV.CT: [0, 0.8]})
+    book.turbine_types["test"] = FromLookupTable(curve, [FV.REWS], D=100, H=90)
+    farm = foxes.WindFarm()
+    farm.add_turbine(foxes.Turbine([0, 0], turbine_models=["test"]), verbosity=0)
+    states = foxes.input.states.SingleStateStates(ws=5, wd=270, ti=0.08, rho=1.225)
+    kwargs = dict(wake_models=[], mbook=book, verbosity=0)
+    algo = foxes.algorithms.Iterative(
+        farm, states, mod_cutin={"modify_ct": True}, **kwargs
+    )
+    with pytest.raises(
+        NotImplementedError, match="test.*Cut-in smoothing is not supported"
+    ):
+        algo.initialize()
+
+    algo = foxes.algorithms.Iterative(farm, states, **kwargs)
+    with foxes.Engine.new("numpy", verbosity=0):
+        out = algo.calc_farm(outputs=FarmResultsOutput(variables=[FV.P]))
+    assert out[FV.P].item() == 500
+
+
+def test_iterative_failed_smoothing_does_not_initialize():
+    book = foxes.ModelBook()
+    curve = pd.DataFrame({"ws": [5, 10], "P": [1000, 5000], "ct": [0.8, 0.6]})
+    book.turbine_types["test"] = PCtFile(curve, D=100, H=90)
+    farm = foxes.WindFarm()
+    farm.add_turbine(foxes.Turbine([0, 0], turbine_models=["test"]), verbosity=0)
+    states = foxes.input.states.SingleStateStates(ws=2.5, wd=270, ti=0.08, rho=1.225)
+    algo = foxes.algorithms.Iterative(
+        farm, states, wake_models=[], mbook=book, verbosity=0, mod_cutin={"steps": -1}
+    )
+    for _ in range(2):
+        with pytest.raises(ValueError, match="Cut-in 'steps' must be an integer >= 1"):
+            algo.initialize()
+        assert not algo.initialized
 
 
 if __name__ == "__main__":

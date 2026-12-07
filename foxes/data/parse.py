@@ -1,8 +1,13 @@
 from pathlib import Path
+import re
 from typing import Any
 
+from foxes.constants import P_UNITS
 
-def parse_Pct_file_name(file_name: str | Path) -> dict[str, Any]:
+
+def parse_Pct_file_name(
+    file_name: str | Path, *, power_unit: str = "kW"
+) -> dict[str, Any]:
     """
     Parse basic turbine data from file name
 
@@ -12,6 +17,8 @@ def parse_Pct_file_name(file_name: str | Path) -> dict[str, Any]:
     ----------
     file_name
         Path to the file
+    power_unit
+        Unit for the returned nominal power.
 
     Returns
     -------
@@ -44,32 +51,32 @@ def parse_Pct_file_name(file_name: str | Path) -> dict[str, Any]:
     else:
         return pars
 
-    pars["name"] = pieces[0]
-    pieces = pieces[1:]
-    for p in pieces:
-        if p[-1] == "W":
-            if p[-2] == "k":
-                pars["P_nominal"] = float(p[:-2].replace("d", "."))
-            elif p[-2] == "M":
-                pars["P_nominal"] = 1.0e3 * float(p[:-2].replace("d", "."))
-            elif p[-2] == "G":
-                pars["P_nominal"] = 1.0e6 * float(p[:-2].replace("d", "."))
-            else:
-                pars["P_nominal"] = 1.0e-3 * float(p[:-1].replace("d", "."))
-            pars["name"] += "-" + p
-
-        elif p[0] == "D":
-            pars["D"] = float(p[1:].replace("d", "."))
-        elif p[0] == "H":
-            pars["H"] = float(p[1:].replace("d", "."))
+    # Treat only complete numeric tokens as metadata.
+    name_parts = [pieces[0]]
+    for piece in pieces[1:]:
+        geometry = re.fullmatch(r"([DH])([0-9]+(?:d[0-9]+)?)", piece)
+        power = re.fullmatch(r"([0-9]+(?:d[0-9]+)?)([kMGT]?W)", piece)
+        if geometry:
+            key, value = geometry.groups()
+            pars[key] = float(value.replace("d", "."))
         else:
-            pars["name"] += "-" + p
+            name_parts.append(piece)
+            if power:
+                value, unit = power.groups()
+                pars["P_nominal"] = (
+                    float(value.replace("d", ".")) * P_UNITS[unit] / P_UNITS[power_unit]
+                )
 
+    pars["name"] = "-".join(name_parts)
     return pars
 
 
 def parse_Pct_two_files(
-    file_name_A: str | Path, file_name_B: str | Path
+    file_name_A: str | Path | None,
+    file_name_B: str | Path | None,
+    *,
+    power_unit: str = "kW",
+    parameters: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Parse basic turbine data from file names
@@ -79,9 +86,14 @@ def parse_Pct_two_files(
     Parameters
     ----------
     file_name_A
-        Path to the first file
+        Path to the first file, or ``None`` for in-memory data.
     file_name_B
-        Path to the second file
+        Path to the second file, or ``None`` for in-memory data.
+    power_unit
+        Unit for the returned nominal power.
+    parameters
+        Explicit settings, which take precedence over metadata from either
+        filename.
 
     Returns
     -------
@@ -90,24 +102,30 @@ def parse_Pct_two_files(
 
 
     """
-    pars_A = parse_Pct_file_name(file_name_A)
-    pars_B = parse_Pct_file_name(file_name_B)
-    name = pars_A["name"]
-    name_ct = pars_B["name"]
-    i = 0
-    while len(name) > i and len(name_ct) > i and name[i] == name_ct[i]:
-        i += 1
-    if i > 0 and name[i - 1] == "-":
-        i -= 1
-    if i < 1:
-        raise ValueError(
-            f"Turbine type name not deducible. From file A: '{name}', from file B: '{name_ct}'"
-        )
-    pars_A["name"] = name[:i]
-    pars_B["name"] = name[:i]
-    if pars_A != pars_B:
-        raise ValueError(
-            f"Data parsing from file names failed. File '{file_name_A}' gave '{pars_A}', file '{file_name_B}' gave '{pars_B}'"
-        )
+    overrides = {} if parameters is None else parameters
+    pars_A = (
+        {}
+        if file_name_A is None
+        else parse_Pct_file_name(file_name_A, power_unit=power_unit)
+    )
+    pars_B = (
+        {}
+        if file_name_B is None
+        else parse_Pct_file_name(file_name_B, power_unit=power_unit)
+    )
+    for key in (pars_A.keys() & pars_B.keys()) - overrides.keys() - {"name"}:
+        if pars_A[key] != pars_B[key]:
+            raise ValueError(
+                f"Conflicting '{key}' metadata in '{file_name_A}' and '{file_name_B}'"
+            )
 
-    return pars_A
+    # Prefer a shared name when available; different filenames need not match.
+    if "name" in pars_A and "name" in pars_B and "name" not in overrides:
+        name_A, name_B = pars_A["name"], pars_B["name"]
+        length = 0
+        for a, b in zip(name_A, name_B):
+            if a != b:
+                break
+            length += 1
+        pars_A["name"] = name_A[:length].rstrip("-") or name_A
+    return {**pars_B, **pars_A, **overrides}

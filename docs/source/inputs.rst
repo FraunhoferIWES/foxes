@@ -35,6 +35,7 @@ of the sub-package :doc:`foxes.input.farm_layout <_autoapi/foxes/input/farm_layo
 * :func:`add_from_csv<foxes.input.farm_layout.add_from_csv>`: Reads a :ref:`farm-layout-csv` file or a pandas *DataFrame*,
 * :func:`add_from_file<foxes.input.farm_layout.add_from_file>`: Selects the CSV or :ref:`farm-layout-json` reader by file suffix,
 * :func:`add_from_wrf<foxes.input.farm_layout.add_from_wrf>`: Reads a WRF wind farm input folder, optionally with turbine files in TBL format,
+* :func:`add_from_eww<foxes.input.farm_layout.add_from_eww>`: Reads a :ref:`EuroWindWakes layout <eurowindwakes-layout>` and optional power curves,
 * :func:`add_grid<foxes.input.farm_layout.add_grid>`: Adds a regular grid of turbines with identical properties,
 * :func:`add_row<foxes.input.farm_layout.add_row>`: Adds a row of turbines with identical properties.
 * :func:`add_random<foxes.input.farm_layout.add_random>`: Adds turbines at random positions with identical properties.
@@ -47,6 +48,33 @@ plug an object of the :class:`Turbine<foxes.core.turbine.Turbine>` class into th
 The ``turbine_models`` argument is a list of :ref:`Turbine models <turbine-models>`
 named in the ModelBook. The CSV and JSON readers can also read per-turbine model
 names from the file.
+
+.. _eurowindwakes-layout:
+
+EuroWindWakes layout
+^^^^^^^^^^^^^^^^^^^^
+
+Install the ``icon_dream`` extra to use the EuroWindWakes downloader. To
+download the latest release from Zenodo, pin a specific release, or list
+the published versions, use:
+
+.. code-block:: console
+
+    eww2foxes ./eww
+    eww2foxes ./eww --version v2
+    eww2foxes --list-versions
+
+Each published release has its own directory, for example
+``eww/v2/eww_opendatabase.csv`` and ``eww/v2/power_curves/``. Existing
+unversioned files are left untouched. Pass those two paths to
+``add_from_eww`` as the data source and ``csv_dir`` for a farm created with
+``input_is_lonlat=True``, and pass the ``ModelBook`` as ``mbook`` to register
+the curves. To work offline, read previously downloaded files directly. If an
+existing release directory is incomplete, move it aside before retrying or
+choose another output directory.
+
+The ``--url_db`` and ``--url_pc`` overrides write directly to the chosen
+output directory. Use a fresh output directory when changing those URLs.
 
 .. _farm-layout-csv:
 

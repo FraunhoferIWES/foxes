@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 from pathlib import Path
 import inspect
@@ -27,6 +28,24 @@ def test():
             print(f"\nENTERING CASE {(wakes, rotor, pwake)}\n")
 
             mbook = foxes.models.ModelBook()
+            if rotor in ("grid16", "grid64"):
+                # Use the historical reference's exact sample locations.
+                n = int(np.sqrt(int(rotor[4:])))
+                nint = 200
+                centres = -1.0 + 2.0 * (np.arange(n) + 0.5) / n
+                side, up = np.meshgrid(centres, centres, indexing="ij")
+                samples = -1.0 + 2.0 * (np.arange(n * nint) + 0.5) / (n * nint)
+                inside = samples[:, None] ** 2 + samples[None, :] ** 2 <= 1.0
+                counts = inside.reshape(n, nint, n, nint).sum(axis=(1, 3))
+                keep = counts > 0
+                points = np.column_stack((np.zeros(keep.sum()), side[keep], up[keep]))
+                weights = counts[keep] / counts.sum()
+                explicit = foxes.models.rotor_models.ExplicitRotor(points, weights)
+                rotor = pwake = f"flappy_{rotor}"
+                mbook.rotor_models[rotor] = explicit
+                mbook.partial_wakes[pwake] = (
+                    foxes.models.partial_wakes.PartialSegregated(explicit)
+                )
             ttype = foxes.models.turbine_types.PCtFile(
                 data_source=tfile, var_ws_ct=FV.REWS, var_ws_P=FV.REWS
             )

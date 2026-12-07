@@ -3,7 +3,6 @@
 import argparse
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 
 import foxes
 import foxes.variables as FV
@@ -119,6 +118,31 @@ def main(argv=None):
         action="store_true",
     )
     parser.add_argument(
+        "--ref_xy",
+        help="The reference point x y for the dynamic background",
+        type=float,
+        nargs=2,
+        default=[3000, 1280],
+    )
+    parser.add_argument(
+        "-wl",
+        "--wake_length_km",
+        help="The maximal wake length in km (for applicable wake models)",
+        type=float,
+    )
+    speed_options = parser.add_mutually_exclusive_group()
+    speed_options.add_argument(
+        "-ws0",
+        "--fix_ws",
+        help="Use the input wind speeds (default)",
+        action="store_true",
+    )
+    speed_options.add_argument(
+        "--dynamic_ws",
+        help="Apply the dyn_wakes sinusoid to the input wind speeds",
+        action="store_true",
+    )
+    parser.add_argument(
         "-R",
         "--results",
         help="The calculation result models",
@@ -128,9 +152,9 @@ def main(argv=None):
     parser.add_argument(
         "-o",
         "--outputs",
-        help="The post-processing output models",
+        help="The post-processing output models (default: state_turbine_plot)",
         nargs="+",
-        default=["create_turbine_gif"],
+        default=["state_turbine_plot"],
     )
     parser.add_argument(
         "-v",
@@ -144,8 +168,12 @@ def main(argv=None):
         print("Running example: sequential_yawcontroller")
 
     mbook = foxes.models.ModelBook()
+    mbook.outputs["state_turbine_plot"] = foxes.models.outputs.StateTurbinePlot(
+        turbines=[0, 1], show=True
+    )
     # Preserve the yaw-controller flow field, rotor indicators and labels.
     for suffix in ("gif", "mp4"):
+        mbook.outputs[f"create_turbine_{suffix}"].fps = args.fps
         mbook.outputs[f"create_{suffix}"] = foxes.models.outputs.FlowAnimation(
             base_name=f"ani.{suffix}",
             fps=args.fps,
@@ -164,6 +192,8 @@ def main(argv=None):
             ),
         )
 
+    if args.show_layout:
+        args.outputs.insert(0, "farm_layout")
     # Keep animation diagnostics at the script's verbosity level.
     animations = []
     for name in dict.fromkeys([*args.results, *args.outputs]):
@@ -198,13 +228,16 @@ def main(argv=None):
         index_col=0,
         parse_dates=[0],
     )
+    sdata = sdata.rename(columns={v.lower(): v for v in ("WS", "WD") if v not in sdata})
+    if args.dynamic_ws:
+        sdata["WS"] = 5 + 0.3 * np.sin(np.arange(len(sdata)) * 2 * np.pi / 20)
 
     if args.background0:
         States = foxes.input.states.Timeseries
         kwargs = {}
     else:
         States = foxes.input.states.OnePointFlowTimeseries
-        kwargs = {"ref_xy": [3000, 1280], "dt_min": 1 / 6}
+        kwargs = {"ref_xy": args.ref_xy, "dt_min": 1 / 6}
 
     states = States(
         data_source=sdata,
@@ -245,27 +278,13 @@ def main(argv=None):
     )
     """
 
-    if not args.nofig and args.show_layout:
-        ax = foxes.algorithms.Downwind(
-            farm,
-            foxes.input.states.SingleStateStates(ws=8, wd=270, ti=0.08, rho=1.225),
-            wake_models=[],
-            mbook=mbook,
-            verbosity=max(args.verbosity - 1, 0),
-        ).calc_outputs(
-            outputs=foxes.models.outputs.FarmLayoutOutput(
-                operation="get_figure", parameters=dict()
-            )
-        )
-        plt.show()
-        plt.close(ax.get_figure())
-
     algo = foxes.algorithms.Sequential(
         farm,
         states=states,
         rotor_model=args.rotor,
         wake_models=args.wakes,
         wake_frame=args.frame,
+        max_wake_length_km=args.wake_length_km,
         wake_deflection=args.deflection,
         partial_wakes=args.pwakes,
         mbook=mbook,
@@ -319,7 +338,14 @@ def main(argv=None):
             if isinstance(output, foxes.models.outputs.FlowAnimation):
                 continue
             output_results = processor.calc_outputs(
-                outputs=name, farm_results=results.get("farm_results"), ret_dict=True
+                outputs=name,
+                farm_results=(
+                    algo.farm_results
+                    if isinstance(output, foxes.models.outputs.StateTurbinePlot)
+                    and not args.nofig
+                    else results.get("farm_results")
+                ),
+                ret_dict=True,
             )
             if args.verbosity > 1:
                 for key, data in output_results.items():

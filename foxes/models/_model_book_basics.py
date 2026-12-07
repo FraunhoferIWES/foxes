@@ -84,20 +84,18 @@ def _populate_rotor_models(book: ModelBook) -> None:
         n2=_grid_side,
         hints={"n2": "(Number of points in square grid)"},
     )
-    book.rotor_models.add_factory(
-        fm.rotor_models.LevelRotor,
-        "level<n>_raw",
-        kwargs=dict(reduce=False),
-        n=lambda x: int(x),
-        hints={"n": "(Number of vertical levels)"},
-    )
-    book.rotor_models.add_factory(
-        fm.rotor_models.LevelRotor,
-        "level<n>",
-        kwargs=dict(reduce=True),
-        n=lambda x: int(x),
-        hints={"n": "(Number of vertical levels)"},
-    )
+    for name, model in (
+        ("vertical", fm.rotor_models.VerticalLineRotor),
+        ("horizontal", fm.rotor_models.HorizontalLineRotor),
+    ):
+        for suffix, reduce in (("_raw", False), ("", True)):
+            book.rotor_models.add_factory(
+                model,
+                f"{name}<n>{suffix}",
+                kwargs=dict(reduce=reduce),
+                n=int,
+                hints={"n": f"(Number of points along the {name} line)"},
+            )
 
 
 def _populate_turbine_types(book: ModelBook, Pct_file: str | None) -> None:

@@ -29,7 +29,7 @@ DEFAULT_OUTPUTS = {
     "compare_gaussian_lookup_pwakes": ["comparison"],
     "compare_rotors_pwakes": ["comparison"],
     "compare_wakes": ["cross_sections", "centreline"],
-    "dyn_wakes": [],
+    "dyn_wakes": ["state_turbine_plot"],
     "field_data_nc": ["flow_plot_xy_mean"],
     "gaussian_lookup_partial_wakes": [],
     "induction": ["flow_plot_xy_states"],
@@ -37,12 +37,12 @@ DEFAULT_OUTPUTS = {
     "random_timeseries": ["farm_layout", "rose_plot"],
     "scan_row": ["state_turbine_map"],
     "sector_management": ["power_rose_0", "power_rose_1"],
-    "sequential": ["create_turbine_gif"],
-    "sequential_yawcontroller": ["create_turbine_gif"],
+    "sequential": ["state_turbine_plot"],
+    "sequential_yawcontroller": ["state_turbine_plot"],
     "single_state": ["flow_plot_xy_states", "flow_plot_xz_states"],
     "streamline_wakes": ["flow_plot_xy_states"],
     "tab_file": ["rose_plot"],
-    "timelines": ["create_turbine_gif"],
+    "timelines": ["state_turbine_plot"],
     "timeseries": ["state_turbine_map"],
     "timeseries_slurm": ["state_turbine_map"],
     "wake_fields": ["wake_field"],
@@ -136,6 +136,24 @@ def test_rotor_and_reference_options_remain_independent(monkeypatch, example):
     assert args.results == ["farm_results_P"]
     if example != "timeseries":
         assert args.ref_xy == [100, 200]
+
+
+def test_timelines_cli_matches_dyn_wakes_except_for_default_frame(monkeypatch):
+    options = [
+        "--dynamic_yaw",
+        "--fix_ws",
+        "--background0",
+        "--max_it",
+        "2",
+        "--chunksize_points",
+        "40",
+    ]
+    with monkeypatch.context() as parser_patch:
+        dyn_wakes = parse_example(
+            parser_patch, EXAMPLES / "dyn_wakes" / "run.py", options
+        )
+    timelines = parse_example(monkeypatch, EXAMPLES / "timelines" / "run.py", options)
+    assert vars(timelines) == {**vars(dyn_wakes), "frame": "timelines"}
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.parent.name)

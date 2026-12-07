@@ -403,6 +403,10 @@ Common model-book entries include:
 
 * ``farm_layout`` for a farm layout; ``state_turbine_map`` and
   ``state_turbine_table`` for farm fields by state and turbine.
+* ``state_turbine_plot`` for line traces against zero-based state position.
+  ``StateTurbinePlot(turbines=[1, 4, 7])`` plots REWS for the specified turbine
+  indices and returns the Matplotlib axes. Pass ``variable`` to plot another
+  state-turbine field.
 * ``rose_plot``, ``states_rose_plot``, ``support_rose_plot`` and
   ``wind_rose_bin_plot`` for wind-rose plots.
 * ``point_calculator``, ``rotor_point_plot`` and ``turbine_type_curves`` for

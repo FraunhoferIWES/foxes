@@ -26,4 +26,5 @@ from .calc_points import PointCalculator as PointCalculator
 from .rotor_point_plots import RotorPointPlot as RotorPointPlot
 from .state_turbine_map import StateTurbineMap as StateTurbineMap
 from .state_turbine_table import StateTurbineTable as StateTurbineTable
+from .state_turbine_plot import StateTurbinePlot as StateTurbinePlot
 from .turbine_type_curves import TurbineTypeCurves as TurbineTypeCurves

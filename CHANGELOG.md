@@ -461,7 +461,7 @@ Enjoy - we are awaiting comments and issues, thanks for testing.
     - or by a string, in which case all models are either mapped to the given model, or, if that fails with `TypeError`, to their defaults,
     - or by `None`, which means all models are mapped to the default choice.
 - Partial wakes:
-  - New `PartialSegregated` abstract model, from which the `PartialGrid` model is derived. Segregated models now average background results and wake deltas separatly, and then add the results. Notice that with the choice of `RotorPoints` partial wakes, the mathematically correct average over a discretized rotor is calculated. This is more accurate, but it may be slower than some models (e.g. for `PartialAxiWake` models) or not applicable for some rotor choices (e.g. the `LevelRotor`, where a wake average makes no sense).
+  - New `PartialSegregated` abstract model, from which the `PartialGrid` model is derived. Segregated models now average background results and wake deltas separatly, and then add the results. Notice that with the choice of `RotorPoints` partial wakes, the mathematically correct average over a discretized rotor is calculated. This is more accurate, but it may be slower than some models (e.g. for `PartialAxiWake` models) or not applicable to rotor quadratures that sample only a vertical line.
 - Outputs:
   - New output `RotorPointPlot`, creating rotor point plots.
 - Notebooks:
@@ -1310,6 +1310,49 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.2
 
-
+- Add an opt-in `--dynamic_yaw` mode to the `dyn_wakes` example to animate
+  the notebook's oscillating turbine yaw and wake deflection.
+- Retain yaw misalignment in the `dyn_wakes` animation flow calculation so
+  wake deflection is visible with the default result selection.
+- Restore the standalone REWS traces in `dyn_wakes` with `StateTurbinePlot`,
+  available as `state_turbine_plot` in the model book.
+- Align `timelines` with the `dyn_wakes` CLI. Default to REWS plots and make
+  animations opt-in in the timelines and sequential examples.
+- Fix turbine curve lookups so air-density and yaw corrections no longer
+  overwrite the rotor-effective wind speed or compound across power and thrust.
+- Correct turbine-type rated power, rotor-diameter overrides, cut-in smoothing,
+  and power/thrust lookup bounds. Fix curve metadata and table parsing, and
+  avoid redundant interpolation for matching lookup speeds.
+- Keep Iterative cut-in curves local to the calculation, refresh inferred
+  ratings on reload, and preserve explicit ratings. Use consistent power units
+  for cut-in smoothing and include interpolated Cp peaks in inferred ratings.
+- Refresh TBL curves and rated power on reload, reject invalid reference
+  densities, and keep missing lookup inputs separate from bounds errors.
+- Reuse prepared 2D interpolators, support one-cell linear tables, and make
+  turbine curve cleanup safe to repeat.
+- Rotor models:
+  - Keep Sequential yaw updates tied to turbine identity and refresh rotor
+    samples when a Downwind controller changes the target pose. Keep source
+    snapshots only for controllers that declare pose updates, and replay wakes
+    only when wake target points or ambient inputs change.
+  - Preserve direct-infusion state weights and turbine order. Cache explicit
+    quadrature weights and reject missing turbine-required rotor moments early.
+  - Move weighted grid samples from outside centres to in-disc overlap
+    centroids. Add `ExplicitRotor` for user-supplied points and weights.
+  - Avoid repeated turbine-type scans and reduce temporary arrays during
+    rotor-moment evaluation.
+  - Apply commanded yaw before rotor evaluation and preserve ambient results
+    during single-turbine updates.
+  - Make rotor presets reusable across different states, fix direct-infusion
+    slices, and clip negative aggregate REWS consistently across rotors.
+  - Reuse supplied rotor geometry or build only the selected turbine's
+    points. Validate quadrature counts, limit grid sampling to boundary
+    cells, and use exact strip-area weights for line rotors.
+  - Rename the vertical sampling model to `VerticalLineRotor` (`vertical<N>`)
+    and add `HorizontalLineRotor` (`horizontal<N>`). Both also have `_raw`
+    model-book variants for uniform weights.
+- Inputs:
+  - `eww2foxes` defaults to the latest EuroWindWakes release on Zenodo, supports
+    listing and pinning versions, and stores each release in its own directory.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2](https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2)

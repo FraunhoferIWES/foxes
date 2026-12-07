@@ -5,14 +5,15 @@ import numpy as np
 import pandas as pd
 from typing import TYPE_CHECKING, Any
 
-from foxes.core import TurbineType, FData
-from foxes.data import parse_Pct_file_name
+from foxes.core import TurbineType
+from foxes.config import get_input_path
+from foxes.data import PCTCURVE, parse_Pct_file_name
 from foxes.models.turbine_models import LookupTable
 import foxes.variables as FV
 
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
-    from foxes.core.data import MData
+    from foxes.core.data import FData, MData
     from foxes.core.model import LoadedData, Model
 
 
@@ -62,7 +63,9 @@ class FromLookupTable(TurbineType):
             Additional parameters for TurbineType class
         """
         if not isinstance(data_source, pd.DataFrame):
-            pars = parse_Pct_file_name(data_source)
+            pars = parse_Pct_file_name(
+                data_source, power_unit=parameters.get("P_unit", "kW")
+            )
             pars.update(parameters)
         else:
             pars = parameters
@@ -73,7 +76,6 @@ class FromLookupTable(TurbineType):
         self.rho = rho
         self.WSCT = var_ws_ct
         self.WSP = var_ws_P
-        self.rpars = pd_file_read_pars
 
         if FV.REWS not in input_vars or len(
             set(input_vars).intersection([FV.WS, FV.REWS2, FV.REWS3])
@@ -84,13 +86,18 @@ class FromLookupTable(TurbineType):
 
         iargs = dict(bounds_error=False, fill_value=0)
         iargs.update(interpn_args)
+        options = dict(lookup_pars)
+        options["pd_file_read_pars"] = {
+            **options.get("pd_file_read_pars", {}),
+            **pd_file_read_pars,
+        }
         self._lookup = LookupTable(
             data_source=data_source,
             input_vars=input_vars,
             output_vars=[FV.P, FV.CT],
             varmap=varmap,
             interpn_args=iargs,
-            **lookup_pars,
+            **options,
         )
 
     def __repr__(self) -> str:
@@ -184,53 +191,31 @@ class FromLookupTable(TurbineType):
             and "extra_data", a dict with non-array additional data.
 
         """
+        # Resolve static names before the lookup submodel reads the curve.
+        if (force or not self.initialized) and not isinstance(
+            self.source, pd.DataFrame
+        ):
+            path = get_input_path(self.source)
+            if not path.is_file():
+                static_path = algo.dbook.get_file_path(
+                    PCTCURVE, self.source, check_raw=False, errors=False
+                )
+                if static_path is None:
+                    raise FileNotFoundError(
+                        f"Turbine type '{self.name}': Lookup table '{self.source}' not found"
+                    )
+                path = static_path
+            self._lookup.data_source = str(path)
+
+        reloading = force or not self.initialized
         loaded_data = super().initialize(
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
-        if self.P_nominal is None:
-            col_P = self._lookup.varmap.get(FV.P, FV.P)
+        if reloading and self._P_nominal is None:
             ldata = self._lookup._data
             assert ldata is not None, "Lookup table data not initialized"
-            self.P_nominal = np.max(ldata[col_P].to_numpy())
+            self._inferred_P_nominal = float(np.max(ldata[FV.P].to_numpy()))
         return loaded_data
-
-    def modify_cutin(
-        self,
-        modify_ct: bool,
-        modify_P: bool,
-        steps: int = 20,
-        iterations: int = 100,
-        a: float = 0.55,
-        b: float = 0.55,
-    ) -> None:
-        """
-        Modify the data such that a discontinuity
-        at cutin wind speed is avoided
-
-        Parameters
-        ----------
-        variable
-            The target variable
-        modify_ct
-            Flag for modification of the ct curve
-        modify_P
-            Flag for modification of the power curve
-        steps
-            The number of wind speed steps between 0 and
-            the cutin wind speed
-        iterations
-            The number of iterations
-        a
-            Coefficient for iterative mixing
-        b
-            Coefficient for iterative mixing
-
-        """
-        if modify_ct or modify_P:
-            raise NotImplementedError
-
-        else:
-            super().modify_cutin(modify_ct, modify_P)
 
     def calculate(
         self,
@@ -260,28 +245,10 @@ class FromLookupTable(TurbineType):
         Returns
         -------
         results
-            The resulting data, keys: output variable str.
-            Values
+            Power and the thrust coefficient, evaluated at their respective speeds.
 
         """
-        # prepare data for lookup:
-        input_vars = self._lookup.input_vars
-        fdata_lookup = FData(
-            data={v: fdata[v] for v in input_vars},
-            dims={v: fdata.dims[v] for v in input_vars},
-        )
-        for v in self.output_farm_vars(algo):
-            fdata_lookup.add(v, fdata[v], fdata.dims[v])
-
-        rews2 = None
-        rews3 = None
-        factor_P = None
-        factor_ct = None
-        if self.WSP != FV.REWS or self.WSCT != FV.REWS:
-            rews2 = fdata[self.WSCT].copy()
-            rews3 = fdata[self.WSP].copy()
-
-        # compute air density and yaw misalignment corrections:
+        # Keep corrections local to the selected lookup coordinates.
         corrects_rho = (
             FV.RHO in fdata
             and self.rho is not None
@@ -290,36 +257,37 @@ class FromLookupTable(TurbineType):
         corrects_yawm = FV.YAWM in fdata and (
             self.yawm_corr_P is not None or self.yawm_corr_ct is not None
         )
-        if corrects_rho or corrects_yawm:
-            if rews2 is None:
-                rews2 = fdata[self.WSCT].copy()
-                rews3 = fdata[self.WSP].copy()
-            assert rews3 is not None
+        rews_P = fdata[self.WSP][st_sel]
+        rews_ct = rews_P if self.WSCT == self.WSP else fdata[self.WSCT][st_sel]
+        rews_P, rews_ct, factor_P, factor_ct = self.get_rho_yawm_corrections(
+            rews_P,
+            rews_ct,
+            rho=fdata[FV.RHO][st_sel] if corrects_rho else None,
+            rho_ref=self.rho,
+            yawm=fdata[FV.YAWM][st_sel] if corrects_yawm else None,
+        )
 
-            rews3s, rews2s, factor_P, factor_ct = self.get_rho_yawm_corrections(
-                rews_P=rews3[st_sel],
-                rews_ct=rews2[st_sel],
-                rho=fdata[FV.RHO][st_sel] if corrects_rho else None,
-                rho_ref=self.rho,
-                yawm=fdata[FV.YAWM][st_sel] if corrects_yawm else None,
+        # Interpolate each output only at its own effective speed.
+        if rews_P is rews_ct or np.array_equal(rews_P, rews_ct, equal_nan=True):
+            out = self._lookup.calculate(
+                algo, mdata, fdata, st_sel, selected_inputs={FV.REWS: rews_P}
             )
-            rews3[st_sel] = rews3s
-            rews2[st_sel] = rews2s
-
-        # run lookup:
-        if rews2 is None:
-            out = self._lookup.calculate(algo, mdata, fdata_lookup, st_sel)
         else:
-            assert rews3 is not None
-            fdata_lookup[FV.REWS] = rews2
-            ct = self._lookup.calculate(algo, mdata, fdata_lookup, st_sel)[FV.CT]
-            fdata_lookup[FV.REWS] = rews3
-            out = self._lookup.calculate(algo, mdata, fdata_lookup, st_sel)
-            out[FV.CT] = ct
-
-        if factor_P is not None:
+            out = {}
+            for target, rews in ((FV.P, rews_P), (FV.CT, rews_ct)):
+                out.update(
+                    self._lookup.calculate(
+                        algo,
+                        mdata,
+                        fdata,
+                        st_sel,
+                        selected_inputs={FV.REWS: rews},
+                        output_vars=[target],
+                    )
+                )
+        if isinstance(factor_P, np.ndarray):
             out[FV.P][st_sel] *= factor_P
-        if factor_ct is not None:
+        if isinstance(factor_ct, np.ndarray):
             out[FV.CT][st_sel] *= factor_ct
 
         return out

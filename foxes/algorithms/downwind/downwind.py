@@ -676,29 +676,45 @@ class Downwind(Algorithm):
         """
         Helper function that creates model list
         """
+        rotor_vars = self.rotor_model.calc_vars
+        if rotor_vars is not None:
+            missing = [
+                v
+                for v, required in (
+                    (FV.REWS2, self.farm_controller.needs_rews2()),
+                    (FV.REWS3, self.farm_controller.needs_rews3()),
+                )
+                if required and v not in rotor_vars
+            ]
+            if missing:
+                raise ValueError(
+                    f"Rotor '{self.rotor_model.name}': calc_vars is missing "
+                    f"turbine-required variables {missing}"
+                )
+
         # prepare:
         calc_pars = []
         mlist = FarmDataModelList(models=[])
         mlist.name = f"{self.name}_calc"
 
-        # 0) run pre-rotor turbine models via farm controller:
-        mlist.models.append(self.farm_controller)
-        calc_pars.append(calc_parameters.get(mlist.models[-1].name, {}))
-        calc_pars[-1]["pre_rotor"] = True
-
-        # 1) set initial data:
+        # 0) establish geometry, wind direction and downwind order.
         mlist.models.append(self.get_model("InitFarmData")())
         calc_pars.append(calc_parameters.get(mlist.models[-1].name, {}))
 
+        # 1) run pre-rotor models against the initialized farm data.
+        mlist.models.append(self.farm_controller)
+        controller_pars = calc_parameters.get(self.farm_controller.name, {})
+        calc_pars.append({**controller_pars, "pre_rotor": True})
+
         # 2) calculate ambient rotor results:
         mlist.models.append(self.rotor_model)
-        calc_pars.append(calc_parameters.get(mlist.models[-1].name, {}))
-        calc_pars[-1]["store"] = True
+        calc_pars.append(
+            {**calc_parameters.get(self.rotor_model.name, {}), "store": True}
+        )
 
         # 3) run post-rotor turbine models via farm controller:
         mlist.models.append(self.farm_controller)
-        calc_pars.append(calc_parameters.get(mlist.models[-1].name, {}))
-        calc_pars[-1]["pre_rotor"] = False
+        calc_pars.append({**controller_pars, "pre_rotor": False})
 
         # 4) copy results to ambient, requires self.farm_vars:
         self.farm_vars = mlist.output_farm_vars(self)

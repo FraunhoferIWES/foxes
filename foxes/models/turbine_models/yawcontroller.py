@@ -9,6 +9,7 @@ from foxes.utils import wd2uv, uv2wd, delta_wd
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
+    from foxes.algorithms.sequential.sequential import Sequential
     from foxes.core.algorithm import Algorithm
     from foxes.core.data import FData, MData
     from foxes.core.model import LoadedData
@@ -16,9 +17,10 @@ if TYPE_CHECKING:
 
 class YawController(TurbineModel):
     """
-    A dummy yaw controller that sets yaw based on wind direction.
-    For demonstration: yaws turbine 20 degrees away from wind direction
-    when wind is from north (WD around 0 degrees).
+    A demonstration Sequential yaw controller driven by ambient hub wind.
+
+    The controller follows a running mean of ambient wind vectors at the rotor
+    centre, subject to the configured misalignment threshold and yaw rate.
     """
 
     def __init__(
@@ -43,10 +45,11 @@ class YawController(TurbineModel):
         self._avg_time = avg_time
         self._targetyaw: np.ndarray | None = None
         self._windowstart: np.ndarray | None = None
+        self._last_counter: np.ndarray | None = None
 
     def output_farm_vars(self, algo: Algorithm) -> list[str]:
-        """The variables modified by this model."""
-        return [FV.YAW, FV.YAWM]
+        """Return yaw, yaw misalignment and the retained hub wind fields."""
+        return [FV.YAW, FV.YAWM, FV.AMB_HUB_WS, FV.AMB_HUB_WD]
 
     def initialize(
         self,
@@ -80,9 +83,12 @@ class YawController(TurbineModel):
             "data_vars", a dict with entries `name_str -> (dim_tuple, data_ndarray)`;
             and "extra_data", a dict with non-array additional data.
         """
+        prepare = force or not self.initialized
         loaded_data = super().initialize(
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
+        if not prepare:
+            return loaded_data
 
         n_turbines = algo.n_turbines
         assert n_turbines is not None, "Missing n_turbines in algorithm"
@@ -92,7 +98,7 @@ class YawController(TurbineModel):
         self._n = int(self._avg_time / self._dt)  # number of time steps to consider
         self._targetyaw = np.full((n_turbines), np.nan, dtype=config.dtype_double)
         self._windowstart = np.zeros((n_turbines), dtype=config.dtype_int)
-        # self.__once_done = set()
+        self._last_counter = np.full(n_turbines, -1, dtype=config.dtype_int)
         return loaded_data
 
     def calculate(
@@ -127,40 +133,35 @@ class YawController(TurbineModel):
             "This controller only runs with the Sequential algorithm."
         )
 
-        """
-        if algo.counter in self.__once_done:
-            return {FV.YAW: fdata[FV.YAW], FV.YAWM: fdata[FV.YAWM]}
-        else:
-            self.__once_done.add(algo.counter)
-        """
-
-        # prepare:
-        # self.ensure_output_vars(algo, fdata)
+        # Advance each physical turbine once, even if the wake pass calls again.
         n_turbines = fdata.n_turbines
         assert n_turbines is not None
         t_sel_2d = np.zeros((fdata.n_states, n_turbines), dtype=np.bool_)
         t_sel_2d[st_sel] = True
-        t_sel = t_sel_2d[0, :]
-
-        # get current data:
+        order = fdata[FV.ORDER][0]
+        assert self._last_counter is not None
         counter = cast(Any, algo.states).counter
-        fresults = algo.farm_results_downwind
-        assert fresults is not None, "Missing farm_results_downwind"
-        wd = fdata[FV.AMB_WD][0, :]
-        ws = fdata[FV.AMB_REWS][0, :]
+        t_sel = t_sel_2d[0] & (self._last_counter[order] != counter)
+        if not np.any(t_sel):
+            return {v: fdata[v] for v in self.output_farm_vars(algo)}
+        self._last_counter[order[t_sel]] = counter
+
+        fresults = cast("Sequential", algo).farm_results
+        wd = fdata[FV.AMB_HUB_WD][0, :]
+        ws = fdata[FV.AMB_HUB_WS][0, :]
         yaw = fdata[FV.YAW][0, :]
         yawm = fdata[FV.YAWM][0, :]
 
         # special case of first time step:
         if counter == 0:
-            yawm[:] = 0.0
-            return {FV.YAW: fdata[FV.YAW], FV.YAWM: fdata[FV.YAWM]}
+            yawm[t_sel] = 0.0
+            return {v: fdata[v] for v in self.output_farm_vars(algo)}
 
         # Respect waiting time for window average:
-        lastyaw = fresults[FV.YAW].to_numpy()[counter - 1]
-        wstart = self._windowstart
-        targetyaw = self._targetyaw
-        assert wstart is not None and targetyaw is not None
+        lastyaw = fresults[FV.YAW].to_numpy()[counter - 1, order]
+        assert self._windowstart is not None and self._targetyaw is not None
+        wstart = self._windowstart[order]
+        targetyaw = self._targetyaw[order]
         sel = t_sel & (counter < wstart + self._n - 1)
         if np.any(sel):
             yaw[sel] = lastyaw[sel]
@@ -168,12 +169,13 @@ class YawController(TurbineModel):
         # compute setpoint from last n time steps:
         sel = t_sel & (counter == wstart + self._n - 1)
         if np.any(sel):
+            turbines = order[sel]
             s = np.s_[counter - self._n + 1 : counter + 1]
-            wd_hist = fresults[FV.AMB_WD].to_numpy()
-            wd_hist = wd_hist[s, sel]
+            wd_hist = fresults[FV.AMB_HUB_WD].to_numpy()
+            wd_hist = wd_hist[s, turbines]
             wd_hist[-1] = wd[sel]
-            ws_hist = fresults[FV.AMB_REWS].to_numpy()
-            ws_hist = ws_hist[s, sel]
+            ws_hist = fresults[FV.AMB_HUB_WS].to_numpy()
+            ws_hist = ws_hist[s, turbines]
             ws_hist[-1] = ws[sel]
             uv_hist = wd2uv(wd_hist, ws_hist)
             targets = uv2wd(np.mean(uv_hist, axis=0))
@@ -206,5 +208,7 @@ class YawController(TurbineModel):
                 wstart[sel] = np.where(reached, counter + 1, wstart[sel])
 
         yawm[t_sel] = delta_wd(wd[t_sel], yaw[t_sel])
+        self._windowstart[order[t_sel]] = wstart[t_sel]
+        self._targetyaw[order[t_sel]] = targetyaw[t_sel]
 
-        return {FV.YAW: fdata[FV.YAW], FV.YAWM: fdata[FV.YAWM]}
+        return {v: fdata[v] for v in self.output_farm_vars(algo)}

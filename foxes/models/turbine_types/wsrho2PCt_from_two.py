@@ -1,16 +1,18 @@
 from __future__ import annotations
 # mypy: disable-error-code=override
 
+from typing import TYPE_CHECKING, Any, Callable
+
 import numpy as np
 import pandas as pd
-from scipy.interpolate import interpn
-from typing import TYPE_CHECKING, Any
 
 from foxes.core import TurbineType
 from foxes.utils import PandasFileHelper
 from foxes.data import PCTCURVE, parse_Pct_two_files
 from foxes.config import config, get_input_path
 import foxes.variables as FV
+
+from ._interpolation import _prepare_2d_interpolator
 
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
@@ -52,7 +54,7 @@ class WsRho2PCtFromTwo(TurbineType):
         data_source_ct
             The file path for the ct curve, static name, or data
         var_ws_ct
-            The wind speed variable for ct lookup
+            The wind speed variable for ct lookup and its wind speed bounds
         var_ws_P
             The wind speed variable for power lookup
         pd_file_read_pars_P
@@ -66,17 +68,16 @@ class WsRho2PCtFromTwo(TurbineType):
         parameters
             Additional parameters for TurbineType class
         """
-        if not isinstance(data_source_P, pd.DataFrame) or not isinstance(
-            data_source_ct, pd.DataFrame
-        ):
-            pars = parse_Pct_two_files(data_source_P, data_source_ct)
-        else:
-            pars = parameters
-        super().__init__(
-            rho_corr_P=None,
-            rho_corr_ct=None,
-            **pars,
+        pars = parse_Pct_two_files(
+            None if isinstance(data_source_P, pd.DataFrame) else data_source_P,
+            None if isinstance(data_source_ct, pd.DataFrame) else data_source_ct,
+            power_unit=parameters.get("P_unit", "kW"),
+            parameters=parameters,
         )
+        for option in ("rho_corr_P", "rho_corr_ct"):
+            if pars.pop(option, None) is not None:
+                raise ValueError(f"WsRho2PCtFromTwo does not support '{option}'")
+        super().__init__(rho_corr_P=None, rho_corr_ct=None, **pars)
 
         self.source_P = data_source_P
         self.source_ct = data_source_ct
@@ -84,16 +85,12 @@ class WsRho2PCtFromTwo(TurbineType):
         self.WSP = var_ws_P
         self.rpars_P = {} if pd_file_read_pars_P is None else pd_file_read_pars_P
         self.rpars_ct = {} if pd_file_read_pars_ct is None else pd_file_read_pars_ct
-        self.ipars_P = interpn_pars_P
-        self.ipars_ct = interpn_pars_ct
+        defaults = dict(method="linear", bounds_error=True, fill_value=0.0)
+        self.ipars_P = defaults.copy() if interpn_pars_P is None else interpn_pars_P
+        self.ipars_ct = defaults.copy() if interpn_pars_ct is None else interpn_pars_ct
 
-        if self.ipars_P is None:
-            self.ipars_P = dict(method="linear", bounds_error=True, fill_value=0.0)
-        if self.ipars_ct is None:
-            self.ipars_ct = dict(method="linear", bounds_error=True, fill_value=0.0)
-
-        self._P = None
-        self._ct = None
+        self._P: np.ndarray | None = None
+        self._ct: np.ndarray | None = None
 
     def needs_rews2(self) -> bool:
         """
@@ -183,11 +180,15 @@ class WsRho2PCtFromTwo(TurbineType):
             pars.update(self.rpars_P)
             data = PandasFileHelper.read_file(fpath, **pars)
 
-        data.sort_index(inplace=True)
-        data.columns = data.columns.astype(config.dtype_double)
-        self._ws_P = data.index.to_numpy(config.dtype_double)
-        self._rho_P = np.sort(data.columns.to_numpy())
-        self._P = data[self._rho_P].to_numpy(config.dtype_double)
+        data = (
+            data.set_axis(data.index.astype(config.dtype_double))
+            .set_axis(data.columns.astype(config.dtype_double), axis=1)
+            .sort_index()
+            .sort_index(axis=1)
+        )
+        self._ws_P = data.index.to_numpy()
+        self._rho_P = data.columns.to_numpy()
+        self._P = data.to_numpy(config.dtype_double)
 
         # read ct curve:
         if isinstance(self.source_ct, pd.DataFrame):
@@ -207,12 +208,36 @@ class WsRho2PCtFromTwo(TurbineType):
             pars.update(self.rpars_ct)
             data = PandasFileHelper.read_file(fpath, **pars)
 
-        data.sort_index(inplace=True)
-        data.columns = data.columns.astype(config.dtype_double)
-        self._ws_ct = data.index.to_numpy(config.dtype_double)
-        self._rho_ct = np.sort(data.columns.to_numpy())
-        self._ct = data[self._rho_ct].to_numpy(config.dtype_double)
+        data = (
+            data.set_axis(data.index.astype(config.dtype_double))
+            .set_axis(data.columns.astype(config.dtype_double), axis=1)
+            .sort_index()
+            .sort_index(axis=1)
+        )
+        self._ws_ct = data.index.to_numpy()
+        self._rho_ct = data.columns.to_numpy()
+        self._ct = data.to_numpy(config.dtype_double)
 
+        # Validate the tables and prepare reusable interpolators.
+        assert self._P is not None and self._ct is not None
+        interpolators: list[Callable[[np.ndarray], np.ndarray]] = []
+        for target, ws, rho, values, options in (
+            (FV.P, self._ws_P, self._rho_P, self._P, self.ipars_P),
+            (FV.CT, self._ws_ct, self._rho_ct, self._ct, self.ipars_ct),
+        ):
+            if not values.size or not all(
+                np.isfinite(a).all() for a in (ws, rho, values)
+            ):
+                raise ValueError(f"{self.name}: Expected finite {target} table data")
+            if np.any(np.diff(ws) <= 0) or np.any(np.diff(rho) <= 0):
+                raise ValueError(
+                    f"{self.name}: Duplicate coordinates in {target} table"
+                )
+            interpolators.append(_prepare_2d_interpolator(ws, rho, values, **options))
+        self._interp_P, self._interp_ct = interpolators
+
+        if self._P_nominal is None:
+            self._inferred_P_nominal = float(np.max(self._P))
         super().load_data(algo, loaded_data, force=force, verbosity=verbosity)
 
     def _bounds_info(self, target: str, qts: np.ndarray) -> None:
@@ -264,87 +289,36 @@ class WsRho2PCtFromTwo(TurbineType):
             Values
 
         """
-        # prepare:
+        # Correct the selected lookup speeds before checking table support.
         self.ensure_output_vars(algo, fdata)
-        if not isinstance(st_sel, np.ndarray):
-            stmp = np.zeros_like(fdata[self.WSP], dtype=bool)
-            stmp[st_sel] = True
-            st_sel = stmp
-
-        # calculate P:
-        st_sel_P = (
-            st_sel
-            & (fdata[self.WSP] >= self._ws_P[0])
-            & (fdata[self.WSP] <= self._ws_P[-1])
+        assert self._P is not None and self._ct is not None
+        rho = fdata[FV.RHO][st_sel]
+        rews_P, rews_ct, factor_P, factor_ct = self.get_rho_yawm_corrections(
+            fdata[self.WSP][st_sel],
+            fdata[self.WSCT][st_sel],
+            yawm=fdata[FV.YAWM][st_sel] if FV.YAWM in fdata else None,
         )
-        st_sel_P0 = st_sel & ~st_sel_P
-        if np.any(st_sel_P0):
-            fdata[FV.P][st_sel_P0] = 0
-        if np.any(st_sel_P):
-            # prepare interpolation:
-            n_sel = np.sum(st_sel_P)
-            qts = np.zeros((n_sel, 2), dtype=config.dtype_double)  # ws, rho
-            qts[:, 0] = fdata[self.WSP][st_sel_P]
-            qts[:, 1] = fdata[FV.RHO][st_sel_P]
-            factor_P: float | np.ndarray = 1.0
 
-            # apply yaw misalignment corrections:
-            if FV.YAWM in fdata and self.yawm_corr_P is not None:
-                rews_P, _, factor_P, _ = self.get_rho_yawm_corrections(
-                    rews_P=qts[:, 0],
-                    rews_ct=qts[:, 0].copy(),
-                    rho=None,
-                    yawm=fdata[FV.YAWM][st_sel_P],
+        # Speeds outside either curve give zero; density uses the SciPy options.
+        for target, rews, factor, ws_grid, interpolate in (
+            (FV.P, rews_P, factor_P, self._ws_P, self._interp_P),
+            (FV.CT, rews_ct, factor_ct, self._ws_ct, self._interp_ct),
+        ):
+            inside = (rews >= ws_grid[0]) & (rews <= ws_grid[-1])
+            values = np.zeros(rews.shape, dtype=config.dtype_double)
+            values[np.isnan(rews) | (inside & np.isnan(rho))] = np.nan
+            inside &= ~np.isnan(rho)
+            if np.any(inside):
+                queries = np.column_stack((rews[inside], rho[inside]))
+                correction = (
+                    factor[inside] if isinstance(factor, np.ndarray) else factor
                 )
-                qts[:, 0] = rews_P
-
-            # run interpolation:
-            ipars_P = self.ipars_P if self.ipars_P is not None else {}
-            try:
-                fdata[FV.P][st_sel_P] = factor_P * interpn(
-                    (self._ws_P, self._rho_P), self._P, qts, **ipars_P
-                )
-            except ValueError as e:
-                self._bounds_info(FV.P, qts)
-                raise e
-        del st_sel_P, st_sel_P0
-
-        # calculate ct:
-        st_sel_ct = (
-            st_sel
-            & (fdata[self.WSCT] >= self._ws_P[0])
-            & (fdata[self.WSCT] <= self._ws_P[-1])
-        )
-        st_sel_ct0 = st_sel & ~st_sel_ct
-        if np.any(st_sel_ct0):
-            fdata[FV.CT][st_sel_ct0] = 0
-        if np.any(st_sel_ct):
-            # prepare interpolation:
-            n_sel = np.sum(st_sel_ct)
-            qts = np.zeros((n_sel, 2), dtype=config.dtype_double)  # ws, rho
-            qts[:, 0] = fdata[self.WSP][st_sel_ct]
-            qts[:, 1] = fdata[FV.RHO][st_sel_ct]
-            factor_ct: float | np.ndarray = 1.0
-
-            # apply yaw misalignment corrections:
-            if FV.YAWM in fdata and self.yawm_corr_ct is not None:
-                _, rews_ct, _, factor_ct = self.get_rho_yawm_corrections(
-                    rews_P=qts[:, 0].copy(),
-                    rews_ct=qts[:, 0],
-                    rho=None,
-                    yawm=fdata[FV.YAWM][st_sel_ct],
-                )
-                qts[:, 0] = rews_ct
-
-            # run interpolation:
-            ipars_ct = self.ipars_ct if self.ipars_ct is not None else {}
-            try:
-                fdata[FV.CT][st_sel_ct] = factor_ct * interpn(
-                    (self._ws_ct, self._rho_ct), self._ct, qts, **ipars_ct
-                )
-            except ValueError as e:
-                self._bounds_info(FV.CT, qts)
-                raise e
+                try:
+                    values[inside] = correction * interpolate(queries)
+                except ValueError:
+                    self._bounds_info(target, queries)
+                    raise
+            fdata[target][st_sel] = values
 
         return {v: fdata[v] for v in self.output_farm_vars(algo)}
 
@@ -360,7 +334,9 @@ class WsRho2PCtFromTwo(TurbineType):
             The verbosity level
 
         """
-        super().finalize(algo, verbosity)
-        del self._ws_P, self._rho_P, self._ws_ct, self._rho_ct
-        self._P = None
-        self._ct = None
+        if self.initialized:
+            super().finalize(algo, verbosity)
+            del self._ws_P, self._rho_P, self._ws_ct, self._rho_ct
+            del self._interp_P, self._interp_ct
+            self._P = None
+            self._ct = None

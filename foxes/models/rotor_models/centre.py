@@ -3,14 +3,13 @@ from __future__ import annotations
 import numpy as np
 from typing import TYPE_CHECKING
 
-from foxes.core import RotorModel
-from foxes.utils import wd2uv, uv2wd
 import foxes.variables as FV
 from foxes.config import config
+from foxes.core import RotorModel
 
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
-    from foxes.core.data import FData, MData, TData
+    from foxes.core.data import FData, MData
 
 
 class CentreRotor(RotorModel):
@@ -31,7 +30,7 @@ class CentreRotor(RotorModel):
             The input variable names
 
         """
-        return [FV.TXYH]
+        return [FV.TXYH, FV.YAW]
 
     def n_rotor_points(self) -> int:
         """
@@ -62,7 +61,7 @@ class CentreRotor(RotorModel):
             The design points, shape: (n_points, 3)
 
         """
-        return np.array([[0.0, 0.0, 0.0]])
+        return np.zeros((1, 3), dtype=config.dtype_double)
 
     def rotor_point_weights(self) -> np.ndarray:
         """
@@ -75,158 +74,17 @@ class CentreRotor(RotorModel):
             add to one, shape: (n_rpoints,)
 
         """
-        return np.array([1.0])
+        return np.ones(1, dtype=config.dtype_double)
 
     def get_rotor_points(
-        self, algo: Algorithm, mdata: MData, fdata: FData
-    ) -> np.ndarray:
-        """
-        Calculates rotor points from design points.
-
-        Parameters
-        ----------
-        algo
-            The calculation algorithm
-        mdata
-            The model data
-        fdata
-            The farm data
-
-        Returns
-        -------
-        points
-            The rotor points, shape:
-            (n_states, n_turbines, n_rpoints, 3)
-
-        """
-        return fdata[FV.TXYH][:, :, None, :]
-
-    def eval_rpoint_results(
         self,
         algo: Algorithm,
         mdata: MData,
         fdata: FData,
-        tdata: TData,
-        rpoint_weights: np.ndarray,
         downwind_index: int | None = None,
-        copy_to_ambient: bool = False,
-        set_wd: bool = False,
-    ) -> None:
-        """
-        Evaluate rotor point results.
-
-        This function modifies `fdata`, either
-        for all turbines or one turbine per state,
-        depending on parameter `states_turbine`. In
-        the latter case, the turbine dimension of the
-        `rpoint_results` is expected to have size one.
-
-        Parameters
-        ----------
-        algo
-            The calculation algorithm
-        mdata
-            The model data
-        fdata
-            The farm data
-        rpoint_results
-            The results at rotor points. Keys: variable str.
-            Values
-            is None: (n_states, n_turbines, n_rpoints).
-            Else: (n_states, 1, n_rpoints)
-        weights
-            The rotor point weights, shape: (n_rpoints,)
-        downwind_index
-            The index in the downwind order
-        copy_to_ambient
-            If `True`, the fdata results are copied to ambient
-            variables after calculation
-        set_wd
-            If `True`, the wind direction is updated
-
-        """
-        if self.calc_vars is None:
-            self.output_farm_vars(algo)
-        assert self.calc_vars is not None
-
-        if len(rpoint_weights) > 1:
-            return super().eval_rpoint_results(
-                algo, mdata, fdata, tdata, rpoint_weights, downwind_index
-            )
-
-        n_states = mdata.n_states
-        n_turbines = algo.n_turbines
-
-        for v in [FV.REWS2, FV.REWS3]:
-            if v in fdata and v not in self.calc_vars:
-                self.calc_vars.append(v)
-
-        uvp = None
-        uv = None
-        if (
-            FV.WS in self.calc_vars
-            or FV.WD in self.calc_vars
-            or FV.YAW in self.calc_vars
-            or FV.REWS in self.calc_vars
-            or FV.REWS2 in self.calc_vars
-            or FV.REWS3 in self.calc_vars
-        ):
-            wd = tdata[FV.WD]
-            ws = tdata[FV.WS]
-            uvp = wd2uv(wd, ws, axis=-1)
-            uv = uvp[:, :, 0]
-
-        wd = None
-        vdone = []
-        for v in self.calc_vars:
-            if v not in fdata:
-                fdata[v] = np.zeros((n_states, n_turbines), dtype=config.dtype_double)
-
-            if (set_wd and v == FV.WD) or v == FV.YAW:
-                if wd is None:
-                    assert uv is not None
-                    wd = uv2wd(uv, axis=-1)
-                self._set_res(fdata, v, wd, downwind_index)
-                vdone.append(v)
-
-            elif v == FV.WS:
-                self._set_res(fdata, v, ws[:, :, 0], downwind_index)
-                del ws
-                vdone.append(v)
-        del uv, wd
-
-        if (
-            FV.REWS in self.calc_vars
-            or FV.REWS2 in self.calc_vars
-            or FV.REWS3 in self.calc_vars
-        ):
-            if downwind_index is None:
-                yaw = fdata[FV.YAW]
-            else:
-                yaw = fdata[FV.YAW][:, downwind_index, None]
-            nax = wd2uv(yaw, axis=-1)
-            assert uvp is not None
-            wsp = np.einsum("stpd,std->stp", uvp, nax)
-
-            for v in self.calc_vars:
-                if v == FV.REWS or v == FV.REWS2 or v == FV.REWS3:
-                    rews = wsp[:, :, 0]
-                    self._set_res(fdata, v, rews, downwind_index)
-                    del rews
-                    vdone.append(v)
-
-            del wsp
-        del uvp
-
-        for v in self.calc_vars:
-            if not (v == FV.WD and not set_wd):
-                if v not in vdone and (
-                    fdata[v].shape[1] > 1
-                    or downwind_index is None
-                    or downwind_index == 0
-                ):
-                    res = tdata[v][:, :, 0]
-                    self._set_res(fdata, v, res, downwind_index)
-                    del res
-                if copy_to_ambient and v in FV.var2amb:
-                    fdata.add(FV.var2amb[v], fdata[v].copy(), fdata.dims[v])
+    ) -> np.ndarray:
+        """Use rotor centre coordinates directly; see the base method."""
+        centres = fdata[FV.TXYH]
+        if downwind_index is not None:
+            centres = centres[:, downwind_index, None]
+        return centres[:, :, None, :]

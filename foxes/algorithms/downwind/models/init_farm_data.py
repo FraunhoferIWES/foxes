@@ -132,6 +132,12 @@ class InitFarmData(FarmDataModel):
             fdata[FV.WD].copy(),
             (FC.STATE, FC.TURBINE),
         )
+        # Retain hub inflow for consumers that need it after rotor averaging.
+        for hub_var, source_var in ((FV.AMB_HUB_WS, FV.WS), (FV.AMB_HUB_WD, FV.WD)):
+            if hub_var in fdata:
+                fdata.add(
+                    hub_var, sres[source_var][:, :, 0].copy(), (FC.STATE, FC.TURBINE)
+                )
         del tdata, sres, svrs
 
         # calculate downwind order:

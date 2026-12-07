@@ -71,6 +71,7 @@ def _populate_plot_outputs(book: ModelBook) -> None:
         variable=FV.P, ws_bins=(0, 5, 10, 15, 20, 25), show=True
     )
     book.outputs["state_turbine_map"] = fm.outputs.StateTurbineMap(show=True)
+    book.outputs["state_turbine_plot"] = fm.outputs.StateTurbinePlot(show=True)
     book.outputs["state_turbine_table"] = fm.outputs.StateTurbineTable()
     book.outputs["point_calculator"] = fm.outputs.PointCalculator()
     book.outputs["rotor_point_plot"] = fm.outputs.RotorPointPlot(show=True)

@@ -147,6 +147,14 @@ AMB_WD = "AMB_WD"
 """ The ambient wind direction in degrees
 """
 
+AMB_HUB_WS = "AMB_HUB_WS"
+""" The ambient wind speed at the rotor centre in m/s
+"""
+
+AMB_HUB_WD = "AMB_HUB_WD"
+""" The ambient wind direction at the rotor centre in degrees
+"""
+
 AMB_UV = "AMB_UV"
 """ The ambient 2D wind vector in m/s
 """

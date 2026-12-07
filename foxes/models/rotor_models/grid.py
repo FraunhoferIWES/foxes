@@ -25,24 +25,34 @@ class GridRotor(RotorModel):
         Parameters
         ----------
         n
-            The number of points along one direction,
-            maximal number of points is N = n * n
+            Positive number of points along each side of the grid.
         reduce
-            Flag for reduction to points actually representing
-            an area with overlap with the circle, recalculating
-            the self.__weights accordingly
+            Weight cells by their overlap with the rotor disc and drop cells
+            with zero weight. Outside centres with nonzero overlap move to
+            the centroid of their in-disc midpoint samples. Otherwise use
+            uniform weights on the full grid.
         nint
-            Integration steps per element
-        name
-            The model name
+            Positive number of midpoint samples per axis in boundary cells.
         kwargs
             Addition parameters for the base model
         """
         super().__init__(**kwargs)
 
-        self.n = n
+        if (
+            isinstance(n, (bool, np.bool_))
+            or not isinstance(n, (int, np.integer))
+            or n < 1
+        ):
+            raise ValueError(f"{type(self).__name__}: n must be a positive integer")
+        if (
+            isinstance(nint, (bool, np.bool_))
+            or not isinstance(nint, (int, np.integer))
+            or nint < 1
+        ):
+            raise ValueError(f"{type(self).__name__}: nint must be a positive integer")
+        self.n = int(n)
         self.reduce = reduce
-        self.nint = nint
+        self.nint = int(nint)
 
     def __repr__(self) -> str:
         r = "" if self.reduce else ", reduce=False"
@@ -81,54 +91,56 @@ class GridRotor(RotorModel):
             and "extra_data", a dict with non-array additional data.
 
         """
+        # Reuse prepared quadrature unless initialization was requested again.
+        prepare = force or not self.initialized
         loaded_data = super().initialize(
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
+        if not prepare:
+            return loaded_data
 
-        N = self.n * self.n
+        # Store grid points at cell midpoints.
+        n_points = self.n * self.n
         delta = 2.0 / self.n
-        xvals = [-1.0 + (i + 0.5) * delta for i in range(self.n)]
-        x: np.ndarray
-        y: np.ndarray
+        xvals = -1.0 + (np.arange(self.n) + 0.5) * delta
         x, y = np.meshgrid(xvals, xvals, indexing="ij")
-
-        self.__dpoints: np.ndarray = np.zeros([N, 3], dtype=config.dtype_double)
-        self.__dpoints[:, 1] = x.reshape(N)
-        self.__dpoints[:, 2] = y.reshape(N)
+        self.__dpoints = np.zeros((n_points, 3), dtype=config.dtype_double)
+        self.__dpoints[:, 1] = x.ravel()
+        self.__dpoints[:, 2] = y.ravel()
 
         if self.reduce:
-            self.__weights: np.ndarray = np.zeros(
-                (self.n, self.n), dtype=config.dtype_double
+            # Only cells crossing the disc boundary require midpoint sampling.
+            half = delta / 2.0
+            abs_x, abs_y = np.abs(x), np.abs(y)
+            inside = (abs_x + half) ** 2 + (abs_y + half) ** 2 <= 1.0
+            nearest_sq = (
+                np.maximum(abs_x - half, 0.0) ** 2 + np.maximum(abs_y - half, 0.0) ** 2
             )
-            for i in range(0, self.n):
-                for j in range(0, self.n):
-                    d = delta / self.nint
-                    hx = [
-                        x[i, j] - delta / 2.0 + (k + 0.5) * d for k in range(self.nint)
-                    ]
-                    hy = [
-                        y[i, j] - delta / 2.0 + (k + 0.5) * d for k in range(self.nint)
-                    ]
-                    pts: np.ndarray = np.zeros(
-                        (self.nint, self.nint, 2), dtype=config.dtype_double
+            weights = inside.astype(config.dtype_double)
+            offsets = (np.arange(self.nint) + 0.5) * (delta / self.nint)
+            for i, j in zip(*np.nonzero(~inside & (nearest_sq < 1.0))):
+                sx = x[i, j] - half + offsets
+                sy = y[i, j] - half + offsets
+                radius_sq = sx[:, None] ** 2 + sy[None, :] ** 2
+                valid = radius_sq <= 1.0
+                count = np.count_nonzero(valid)
+                weights[i, j] = count / self.nint**2
+                if count and x[i, j] ** 2 + y[i, j] ** 2 > 1.0:
+                    self.__dpoints[i * self.n + j, 1:] = (
+                        np.dot(sx, valid.sum(axis=1)) / count,
+                        np.dot(sy, valid.sum(axis=0)) / count,
                     )
-                    pts[:, :, 0], pts[:, :, 1] = np.meshgrid(hx, hy, indexing="ij")
 
-                    d = np.linalg.norm(pts, axis=2)
-                    self.__weights[i, j] = np.sum(d <= 1.0) / self.nint**2
-
-            self.__weights = self.__weights.reshape(N)
-            sel = self.__weights > 0.0
+            # Retain the nonzero cells in grid order and normalize their weights.
+            weights = weights.ravel()
+            sel = weights > 0.0
             self.__dpoints = self.__dpoints[sel]
-            self.__weights = self.__weights[sel]
+            self.__weights = weights[sel]
             self.__weights /= np.sum(self.__weights)
-
         else:
-            self.__dpoints[:, 1] = x.reshape(N)
-            self.__dpoints[:, 2] = y.reshape(N)
-            self.__weights = np.ones(N, dtype=config.dtype_double) / N
-
-        self.__weights = np.asarray(self.__weights, dtype=config.dtype_double)
+            self.__weights = np.full(
+                n_points, 1.0 / n_points, dtype=config.dtype_double
+            )
 
         return loaded_data
 

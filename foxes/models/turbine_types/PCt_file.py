@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, Any
 from foxes.core import TurbineType
 from foxes.utils import PandasFileHelper
 from foxes.data import PCTCURVE, parse_Pct_file_name
-from foxes.config import get_input_path
-import foxes.variables as FV
+from foxes.config import config, get_input_path
 import foxes.constants as FC
+import foxes.variables as FV
 
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
@@ -60,7 +60,9 @@ class PCtFile(TurbineType):
             Additional parameters for TurbineType class
         """
         if not isinstance(data_source, pd.DataFrame):
-            pars = parse_Pct_file_name(data_source)
+            pars = parse_Pct_file_name(
+                data_source, power_unit=parameters.get("P_unit", "kW")
+            )
             pars.update(parameters)
         else:
             pars = parameters
@@ -122,6 +124,27 @@ class PCtFile(TurbineType):
         """
         return [FV.P, FV.CT]
 
+    def _read_curve(
+        self, algo: Algorithm, verbosity: int
+    ) -> tuple[pd.DataFrame, float | None]:
+        """Read the source and its rated power, if provided by the file format."""
+        if isinstance(self.source, pd.DataFrame):
+            return self.source, None
+
+        fpath = get_input_path(self.source)
+        if not fpath.is_file():
+            static_path = algo.dbook.get_file_path(
+                PCTCURVE, self.source, check_raw=False
+            )
+            if static_path is None:
+                raise FileNotFoundError(
+                    f"Curve file '{self.source}' not found in context '{PCTCURVE}'"
+                )
+            fpath = static_path
+        if verbosity > 0:
+            print(f"Turbine type '{self.name}': Reading file", fpath)
+        return PandasFileHelper.read_file(fpath, **self.rpars), None
+
     def load_data(
         self,
         algo: Algorithm,
@@ -130,11 +153,7 @@ class PCtFile(TurbineType):
         verbosity: int = 0,
     ) -> None:
         """
-        Load and/or create all model data that is subject to chunking.
-
-        Such data should not be stored under self, for memory reasons. The
-        data returned here will automatically be chunked and then provided
-        as part of the mdata object during calculations.
+        Load the static power and thrust curves.
 
         Parameters
         ----------
@@ -151,53 +170,25 @@ class PCtFile(TurbineType):
             The verbosity level, 0 = silent
 
         """
-        self.DATA = self.var("data")
-        if self.DATA not in loaded_data["data_vars"] or force:
-            super().load_data(algo, loaded_data, force=force, verbosity=verbosity)
+        super().load_data(algo, loaded_data, force=force, verbosity=verbosity)
+        data, nominal = self._read_curve(algo, verbosity)
 
-            if isinstance(self.source, pd.DataFrame):
-                data = self.source
-            else:
-                fpath = get_input_path(self.source)
-                if not fpath.is_file():
-                    if verbosity > 0:
-                        print(
-                            f"Turbine type '{self.name}': Reading static data from context '{PCTCURVE}'"
-                        )
-                    fpath2 = algo.dbook.get_file_path(
-                        PCTCURVE, self.source, check_raw=False
-                    )
-                    if fpath2 is None:
-                        raise FileNotFoundError(
-                            f"Curve file '{self.source}' not found in context '{PCTCURVE}'"
-                        )
-                    fpath = fpath2
-                if verbosity > 0:
-                    print(f"Turbine type '{self.name}': Reading file", fpath)
-                data = PandasFileHelper.read_file(fpath, **self.rpars)
-
-            data = data.set_index(self.col_ws).sort_index()
-            data = data.reset_index()[[self.col_ws, self.col_P, self.col_ct]].to_numpy()
-
-            self.data_ws = data[:, 0]
-            self.data_P = data[:, 1]
-            self.data_ct = data[:, 2]
-
-            self.WS = self.var(FV.WS)
-            self.VARS = self.var("vars")
-            loaded_data["coords"][self.WS] = self.data_ws
-            loaded_data["coords"][self.VARS] = np.asarray([FV.P, FV.CT], dtype=str)
-            loaded_data["data_vars"][self.DATA] = (
-                (self.WS, self.VARS),
-                np.stack([self.data_P, self.data_ct], axis=1),
+        # Store each static curve once; smoothing can change either speed axis.
+        columns = [self.col_ws, self.col_P, self.col_ct]
+        curve = data[columns].astype(config.dtype_double).sort_values(self.col_ws)
+        if curve.empty or not np.isfinite(curve.to_numpy()).all():
+            raise ValueError(f"Turbine type '{self.name}': Expected finite curve data")
+        if curve[self.col_ws].duplicated().any():
+            raise ValueError(
+                f"Turbine type '{self.name}': Duplicate wind speeds in curve data"
             )
-
-            if self.P_nominal is None:
-                self.P_nominal = np.max(self.data_P) / FC.P_UNITS[self.P_unit]
-                if verbosity > 0:
-                    print(
-                        f"Turbine type '{self.name}': Setting P_nominal = {self.P_nominal:.2f} {self.P_unit}"
-                    )
+        self._ws_P = self._ws_ct = curve[self.col_ws].to_numpy()
+        self.data_P = curve[self.col_P].to_numpy()
+        self.data_ct = curve[self.col_ct].to_numpy()
+        if self._P_nominal is None:
+            self._inferred_P_nominal = (
+                float(np.max(self.data_P)) if nominal is None else nominal
+            )
 
     def modify_cutin(
         self,
@@ -207,15 +198,14 @@ class PCtFile(TurbineType):
         iterations: int = 100,
         a: float = 0.55,
         b: float = 0.55,
+        *,
+        loaded_data: LoadedData | None = None,
     ) -> None:
         """
-        Modify the data such that a discontinuity
-        at cutin wind speed is avoided
+        Smooth the selected curves below their respective cut-in speeds.
 
         Parameters
         ----------
-        variable
-            The target variable
         modify_ct
             Flag for modification of the ct curve
         modify_P
@@ -229,51 +219,28 @@ class PCtFile(TurbineType):
             Coefficient for iterative mixing
         b
             Coefficient for iterative mixing
+        loaded_data
+            Destination for algorithm-owned curves. If omitted, update this model.
 
         """
-        if modify_ct or modify_P:
-            ws = self.data_ws
-            ct = self.data_ct
-            P = self.data_P
+        if modify_ct:
+            ws, values = self._smooth_cutin(
+                self._ws_ct, self.data_ct, 1e-5, steps, iterations, a
+            )
+            if loaded_data is None:
+                self._ws_ct, self.data_ct = ws, values
+            else:
+                self._store_cutin(loaded_data, FV.CT, ws, values)
 
-            i = 0
-            try:
-                while (
-                    i < len(ws)
-                    and (not modify_ct or ct[i] < 1e-5)
-                    and (not modify_P or P[i] < 0.1)
-                ):
-                    i += 1
-            except IndexError:
-                raise IndexError(
-                    f"Turbine type '{self.name}': Failed not determine cutin wind speed. ws = {ws}, ct = {ct}, P = {P}"
-                )
-
-            if ws[i] > 0:
-                ws = ws[i:]
-                ct = ct[i:]
-                P = P[i:]
-
-                new_ws = np.linspace(0.0, ws[0], steps + 1, dtype=ws.dtype)
-                new_ct = np.zeros_like(new_ws)
-                new_P = np.zeros_like(new_ws)
-
-                if modify_ct:
-                    new_ct[-1] = ct[0]
-                    for it in range(iterations):
-                        new_ct[1:-1] = a * new_ct[:-2] + (1 - a) * new_ct[2:]
-
-                if modify_P:
-                    new_P[-1] = P[0]
-                    for it in range(iterations):
-                        new_P[1:-1] = b * new_P[:-2] + (1 - b) * new_P[2:]
-
-                self.data_ws = np.concatenate([new_ws[:-1], ws], axis=0)
-                self.data_ct = np.concatenate([new_ct[:-1], ct], axis=0)
-                self.data_P = np.concatenate([new_P[:-1], P], axis=0)
-
-        else:
-            super().modify_cutin(modify_ct, modify_P)
+        if modify_P:
+            threshold = 100.0 / FC.P_UNITS[self.P_unit]
+            ws, values = self._smooth_cutin(
+                self._ws_P, self.data_P, threshold, steps, iterations, b
+            )
+            if loaded_data is None:
+                self._ws_P, self.data_P = ws, values
+            else:
+                self._store_cutin(loaded_data, FV.P, ws, values)
 
     def calculate(
         self,
@@ -328,21 +295,24 @@ class PCtFile(TurbineType):
             yawm=fdata[FV.YAWM][st_sel] if corrects_yawm else None,
         )
 
-        if self.WS in mdata and self.DATA in mdata:
-            data_ws = mdata[self.WS]
-            data_P = mdata[self.DATA][:, 0]
-            data_ct = mdata[self.DATA][:, 1]
-        else:
-            data_ws = self.data_ws
-            data_P = self.data_P
-            data_ct = self.data_ct
-
+        # Use the algorithm's smoothed curves only when supplied.
         out = {FV.P: fdata[FV.P], FV.CT: fdata[FV.CT]}
-        out[FV.P][st_sel] = factor_P * np.interp(
-            rews3, data_ws, data_P, left=0.0, right=0.0
-        )
-        out[FV.CT][st_sel] = factor_ct * np.interp(
-            rews2, data_ws, data_ct, left=0.0, right=0.0
-        )
+        for target, rews, factor, ws, values in (
+            (FV.P, rews3, factor_P, self._ws_P, self.data_P),
+            (FV.CT, rews2, factor_ct, self._ws_ct, self.data_ct),
+        ):
+            name = self.var(f"cutin_{target}")
+            out[target][st_sel] = factor * np.interp(
+                rews,
+                mdata.get(f"{name}_ws", ws),
+                mdata.get(name, values),
+                left=0.0,
+                right=0.0,
+            )
 
         return out
+
+    def finalize(self, algo: Algorithm, verbosity: int = 0) -> None:
+        if self.initialized:
+            super().finalize(algo, verbosity=verbosity)
+            del self._ws_P, self._ws_ct, self.data_P, self.data_ct

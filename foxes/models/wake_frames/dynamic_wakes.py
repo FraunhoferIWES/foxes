@@ -101,7 +101,8 @@ class DynamicWakes(WakeFrame):
         )
 
         # disable subset state selection in iterative algo:
-        algo.conv_crit.disable_subsets()
+        if algo.conv_crit is not None:
+            algo.conv_crit.disable_subsets()
 
         # get and check times:
         times = np.asarray(algo.states.index())

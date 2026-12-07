@@ -223,7 +223,8 @@ class Timelines(WakeFrame):
         )
 
         # disable subset state selection in iterative algo:
-        algo.conv_crit.disable_subsets()
+        if algo.conv_crit is not None:
+            algo.conv_crit.disable_subsets()
 
         # find turbine hub heights:
         t2h: np.ndarray = np.zeros(algo.n_turbines, dtype=config.dtype_double)

@@ -13,6 +13,15 @@ python3 run.py -h
 python3 run.py
 ```
 
+The default `state_turbine_plot` shows REWS against state index for turbines
+1, 4 and 7 on the standard grid. Use `-S/--max_state` (also `--n_states`)
+with `--start-state` to select a window from `--states`. The input wind
+speeds and uniform background are unchanged by default. Use `--dynamic_ws`
+for the [dyn_wakes](../dyn_wakes/README.md) wind-speed sinusoid, `--ref_xy X Y`
+to enable a dynamic background, or `--dynamic_yaw` for prescribed oscillating
+yaw on turbine 1. `--n_turbines` sets the size of the square grid and
+`--max_it` caps the wake iterations per state.
+
 Select the original flow animation with named output models:
 
 ```console
@@ -43,11 +52,13 @@ frame counts and encoder settings; `-v 3` adds per-frame progress. `-v 0` is qui
 
 Use `-R/--results NAME [NAME ...]` for the calculation results (default:
 `farm_results`). `-r` remains the rotor shortcut. Use `-o/--outputs NAME [NAME ...]` for
-subsequent output models (default: `create_turbine_gif`). Each output receives the
-collected `farm_results`, or `None` when that key is absent. Results from both stages
+subsequent output models. An explicit list replaces `state_turbine_plot`;
+request it alongside an animation to get both. The REWS plot uses the
+accumulated iterator data even when `--results` requests only power.
+Results from both stages
 are printed by key, followed by their value on a new line. `-nf/--nofig` skips plots,
-animations and their image-only point calculations, including image files. Explicit
-numerical slices, point data and NetCDF writers still run.
+animations and their image-only point calculations, including image files.
+Farm NetCDF writers still run.
 
 ```console
 python run.py --nofig

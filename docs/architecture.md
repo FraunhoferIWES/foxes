@@ -307,6 +307,8 @@ Do not manually set lifecycle flags, calculate with an uninitialized model, or
 hide large persistent arrays outside the loading/stashing contract. A
 `DataCalcModel.calculate()` implementation operates on one engine chunk and
 returns a mapping of FOXES variable names to NumPy arrays with declared shapes.
+Iterative stores cut-in curves in its model data, not in shared turbine types
+([ADR-0051](adr/0051-iterative-cut-in-ownership.md)).
 
 ### Algorithms And Engines
 
@@ -483,7 +485,7 @@ calls `get_calc_points`. Precomputed public point datasets include `FV.X`,
 The promoted consumer family is `FarmLayoutOutput`,
 `SliceData`, `SlicesData`, `FlowPlots2D`, `RosePlotOutput`,
 `StatesRosePlotOutput`, `WindRoseBinPlot`, `StateTurbineMap`,
-`StateTurbineTable`, `PointCalculator`, `RotorPointPlot`,
+`StateTurbinePlot`, `StateTurbineTable`, `PointCalculator`, `RotorPointPlot`,
 and `TurbineTypeCurves`. The former output package and root export
 are removed. Plane, reduction, fields, binning,
 operation and rendering choices are constructor configuration. Data collection
@@ -861,6 +863,12 @@ Register specialized variants before catchalls, keep templates unique, and
 advertise only constructor-supported options. The output preset matrix and
 model-book reachability tests verify actual construction without lookup caching.
 
+The `vertical<N>` and `horizontal<N>` factories select the orientation of line
+rotor quadrature; `_raw` selects uniform weights. See
+[ADR-0052](adr/0052-line-rotor-models.md).
+`ExplicitRotor` accepts caller-supplied design points and weights; it has no
+fixed model-book key. See [ADR-0053](adr/0053-explicit-rotor-quadrature.md).
+
 When adding a reusable model:
 
 1. Implement the narrowest suitable core base class and its declared output and
@@ -965,6 +973,11 @@ results only through explicit output APIs or command-line tools.
 	data, apply the [data classification policy](data-classification.md).
 	Synthetic tests and public packaged examples do not authorize access to a
 	user's separate data set.
+- EuroWindWakes downloads resolve a published Zenodo release before choosing
+	a version-specific directory. The database and curves come from that same
+	record and are validated before the directory is published. Layout ingestion
+	from local files does not contact Zenodo. See
+	[ADR-0054](adr/0054-eww-release-selection.md).
 - No data-classification exception is currently recorded; see
 	[data-classification-exceptions.md](data-classification-exceptions.md).
 

@@ -10,14 +10,15 @@ from xarray import Dataset
 import foxes.constants as FC
 from foxes.algorithms.downwind.downwind import Downwind
 from foxes.algorithms.downwind.models.prepare_for_output import PrepareForOutput
-from foxes.core import FarmDataModelList, Output
+from foxes.core import FarmDataModelList, Output, TurbineType
 from foxes.utils import Dict
 
 from . import models as mdls
 from .models.convergence import _ConvergenceOutput
 
 if TYPE_CHECKING:
-    from foxes.core import MData
+    from foxes.core import Algorithm, MData
+    from foxes.core.model import LoadedData
 
 
 class Iterative(Downwind):
@@ -51,7 +52,7 @@ class Iterative(Downwind):
         *args: Any,
         max_it: int | None = None,
         conv_crit: Any = "default",
-        mod_cutin: dict[str, Any] = {},
+        mod_cutin: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -64,7 +65,9 @@ class Iterative(Downwind):
         conv_crit
             The convergence criteria
         mod_cutin
-            Parameters for cutin modification
+            Cut-in smoothing options. By default, smooth thrust curves on
+            types that support it. Explicit requests for unsupported curves
+            raise an error.
         kwargs
             Keyword arguments for Downwind
         """
@@ -81,7 +84,9 @@ class Iterative(Downwind):
         self._urelax: Dict | None = None
 
         self._mod_cutin = dict(modify_ct=True, modify_P=False)
-        self._mod_cutin.update(mod_cutin)
+        self._mod_cutin_explicit = bool(mod_cutin)
+        if mod_cutin:
+            self._mod_cutin.update(mod_cutin)
 
         self.verbosity = self.verbosity - 1
 
@@ -146,15 +151,39 @@ class Iterative(Downwind):
             )
         self._urelax[entry_point].update(urel)
 
-    def initialize(self) -> None:
+    def load_data(
+        self,
+        algo: Algorithm,
+        loaded_data: LoadedData,
+        force: bool = False,
+        verbosity: int = 0,
+    ) -> None:
         """
-        Initializes the algorithm.
+        Prepare algorithm-owned cut-in curves before initialization completes.
+
+        Parameters
+        ----------
+        algo
+            The calculation algorithm.
+        loaded_data
+            The model coordinates, variables and extra data for the calculation.
+        force
+            Overwrite existing data.
+        verbosity
+            The verbosity level, where 0 is silent.
         """
-        super().initialize()
-        if len(self._mod_cutin):
-            assert self.farm_controller.turbine_types is not None
-            for t in self.farm_controller.turbine_types:
-                t.modify_cutin(**self._mod_cutin)
+        super().load_data(algo, loaded_data, force=force, verbosity=verbosity)
+        # Use one set of curves per type, without changing model-book data.
+        assert self.farm_controller.turbine_types is not None
+        turbine_types = {id(t): t for t in self.farm_controller.turbine_types}
+        for turbine_type in turbine_types.values():
+            if type(turbine_type).modify_cutin is not TurbineType.modify_cutin:
+                turbine_type.modify_cutin(loaded_data=loaded_data, **self._mod_cutin)
+            elif self._mod_cutin_explicit:
+                turbine_type.modify_cutin(
+                    modify_ct=self._mod_cutin["modify_ct"],
+                    modify_P=self._mod_cutin["modify_P"],
+                )
 
     @property
     def urelax(self) -> Dict | None:
@@ -335,7 +364,11 @@ class Iterative(Downwind):
 
         prev_fres = self.__prev_farm_results
         sel = kwargs.pop("sel", None)
-        if not self._final_run and self.conv_crit.conv_states is not None:
+        if (
+            not self._final_run
+            and self.conv_crit is not None
+            and self.conv_crit.conv_states is not None
+        ):
             if prev_fres is None:
                 raise ValueError("Missing previous farm results for state selection")
             state_index = prev_fres.get_index(FC.STATE)
@@ -423,7 +456,7 @@ class Iterative(Downwind):
 
             self.print(f"\nAlgorithm {self.name}: Iteration {self._it}\n", vlim=0)
 
-            subs = self.conv_crit.conv_states is not None
+            subs = self.conv_crit is not None and self.conv_crit.conv_states is not None
             if subs:
                 chunk_store0 = deepcopy(self.chunk_store)
 

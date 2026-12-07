@@ -61,6 +61,10 @@ all of them.
 | [0048](0048-shared-point-collection.md) | Accepted | Share point payloads by aggregation, use the first configured grid, and submit ready interval files to the active engine. |
 | [0049](0049-layout-json-positions.md) | Accepted | Key layout JSON records by farm position and preserve turbine IDs and names as data. |
 | [0050](0050-output-plot-and-rose-contracts.md) | Accepted | Preserve caller figures on plot failure and keep scientific field names when rose bin coordinates collide. |
+| [0051](0051-iterative-cut-in-ownership.md) | Accepted | Keep Iterative cut-in curves in calculation-owned model data. |
+| [0052](0052-line-rotor-models.md) | Accepted | Name line rotor models and factories by sampling orientation. |
+| [0053](0053-explicit-rotor-quadrature.md) | Accepted | Use in-disc grid samples and expose explicit rotor quadrature. |
+| [0054](0054-eww-release-selection.md) | Accepted | Resolve EuroWindWakes releases on Zenodo and cache them in separate version directories. |
 
 ## When To Add An ADR
 

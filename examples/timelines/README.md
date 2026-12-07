@@ -1,6 +1,8 @@
 # foxes example: _timelines_
 
-Shows dynamic wake development for timeseries states input.
+Shows dynamic wake development with the `timelines` wake frame. The options
+and outputs match [dyn_wakes](../dyn_wakes/README.md) except for the default
+frame. Explicit `--frame` and `--wakes` selections are used unchanged.
 
 ## Check options
 Check options by
@@ -12,6 +14,12 @@ python3 run.py -h
 ```
 python3 run.py
 ```
+
+The default `state_turbine_plot` shows REWS against state index for turbines
+1, 4 and 7 on the standard grid. `--background0` switches off spatial
+background advection; `--fix_ws` retains the original input wind speeds.
+Use `--dynamic_yaw` for the same oscillating yaw and compatible wake defaults
+as in `dyn_wakes`. `--max_it` caps the number of farm iterations.
 
 Select the original two-panel flow/REWS animation through model-book outputs:
 
@@ -26,14 +34,13 @@ begins, successful completion, frame counts and encoder settings; `-v 3`
 adds per-frame composition and encoding progress. `-v 0` is quiet.
 `-F/--fps` controls playback and `--ref_xy` sets the reference point.
 `-nf` skips animation files and their point calculations.
-The old `-a` and `-A` options are removed.
 
 ## Output selection and automated runs
 
 Use `-R/--results NAME [NAME ...]` for the calculation results (default:
 `farm_results`). `-r` remains the rotor shortcut. Use `-o/--outputs NAME [NAME ...]` for
-subsequent output models (default: `create_turbine_gif`). Each output receives the
-collected `farm_results`, or `None` when that key is absent. Results from both stages
+subsequent output models. An explicit list replaces `state_turbine_plot`;
+request it alongside an animation to get both. Results from both stages
 are printed by key, followed by their value on a new line. `-nf/--nofig` skips plots,
 animations and their image-only point calculations, including image files. Explicit
 numerical slices, point data and NetCDF writers still run.

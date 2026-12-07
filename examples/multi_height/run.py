@@ -25,7 +25,7 @@ def main(argv=None):
         help="The P-ct-curve csv file (path or static)",
         default="NREL-5MW-D126-H90.csv",
     )
-    parser.add_argument("-r", "--rotor", help="The rotor model", default="level10")
+    parser.add_argument("-r", "--rotor", help="The rotor model", default="vertical10")
     parser.add_argument(
         "-p", "--pwakes", help="The partial wakes models", default=None, nargs="+"
     )

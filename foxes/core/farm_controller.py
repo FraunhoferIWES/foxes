@@ -37,6 +37,8 @@ class FarmController(FarmDataModel):
         super().__init__()
 
         self.turbine_types: list[TurbineType] | None = None
+        self._needs_rews2 = False
+        self._needs_rews3 = False
         self.turbine_model_names: list[str] | None = None
         self.pre_rotor_models: FarmDataModelList | None = None
         self.post_rotor_models: FarmDataModelList | None = None
@@ -98,10 +100,7 @@ class FarmController(FarmDataModel):
 
         """
         assert self.turbine_types is not None
-        for tt in self.turbine_types:
-            if tt.needs_rews2():
-                return True
-        return False
+        return self._needs_rews2
 
     def needs_rews3(self) -> bool:
         """
@@ -114,10 +113,7 @@ class FarmController(FarmDataModel):
 
         """
         assert self.turbine_types is not None
-        for tt in self.turbine_types:
-            if tt.needs_rews3():
-                return True
-        return False
+        return self._needs_rews3
 
     def _analyze_models(
         self,
@@ -270,6 +266,9 @@ class FarmController(FarmDataModel):
                 )
 
         self.turbine_types = cast(list[TurbineType], turbine_types)
+        unique_types = {id(t): t for t in self.turbine_types}
+        self._needs_rews2 = any(t.needs_rews2() for t in unique_types.values())
+        self._needs_rews3 = any(t.needs_rews3() for t in unique_types.values())
 
     def collect_models(self, algo: Algorithm) -> None:
         """
@@ -415,6 +414,7 @@ class FarmController(FarmDataModel):
             "extra_data".
 
         """
+        self.find_turbine_types(algo)
         self.collect_models(algo)
         return super().initialize(
             algo=algo,

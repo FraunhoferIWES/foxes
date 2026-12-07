@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from foxes.data import parse_Pct_two_files
 from foxes.utils import PandasFileHelper
-from foxes.config import get_input_path
+from foxes.config import config, get_input_path
 import foxes.constants as FC
 
 
@@ -58,7 +58,8 @@ class CpCtFromTwo(TurbineType):
         col_ct
             The ct column
         rho
-            The air density for which the data is valid
+            Positive reference air density for inferring nominal power, in kg/m^3.
+            Use ``None`` to disable inference.
         var_ws_ct
             The wind speed variable for ct lookup
         var_ws_cp
@@ -70,12 +71,15 @@ class CpCtFromTwo(TurbineType):
         parameters
             Additional parameters for TurbineType class
         """
-        if not isinstance(data_source_cp, pd.DataFrame) or not isinstance(
-            data_source_ct, pd.DataFrame
-        ):
-            pars = parse_Pct_two_files(data_source_cp, data_source_ct)
-        else:
-            pars = parameters
+        pars = parse_Pct_two_files(
+            None if isinstance(data_source_cp, pd.DataFrame) else data_source_cp,
+            None if isinstance(data_source_ct, pd.DataFrame) else data_source_ct,
+            power_unit=parameters.get("P_unit", "kW"),
+            parameters=parameters,
+        )
+        for option in ("rho_corr_P", "rho_corr_ct"):
+            if pars.pop(option, None) is not None:
+                raise ValueError(f"CpCtFromTwo does not support '{option}'")
         super().__init__(rho_corr_P=None, rho_corr_ct=None, **pars)
 
         self.source_cp = data_source_cp
@@ -88,6 +92,10 @@ class CpCtFromTwo(TurbineType):
         self.WSCP = var_ws_cp
         self.rpars_cp = pd_file_read_pars_cp
         self.rpars_ct = pd_file_read_pars_ct
+        if rho is not None and (not np.isfinite(rho) or rho <= 0):
+            raise ValueError(
+                f"Turbine type '{self.name}': Reference air density must be finite and positive"
+            )
         self.rho = rho
 
         self._data_cp = None
@@ -187,7 +195,23 @@ class CpCtFromTwo(TurbineType):
             self._data_cp = PandasFileHelper.read_file(fpath, **self.rpars_cp)
         assert self._data_cp is not None
 
-        self._data_cp = self._data_cp.set_index(self.col_ws_cp_file).sort_index()
+        self._data_cp = (
+            self._data_cp[[self.col_ws_cp_file, self.col_cp]]
+            .astype(config.dtype_double)
+            .set_index(self.col_ws_cp_file)
+            .sort_index()
+        )
+        if (
+            self._data_cp.empty
+            or not np.isfinite(self._data_cp.reset_index()).to_numpy().all()
+        ):
+            raise ValueError(
+                f"Turbine type '{self.name}': Expected finite Cp curve data"
+            )
+        if not self._data_cp.index.is_unique:
+            raise ValueError(
+                f"Turbine type '{self.name}': Duplicate wind speeds in Cp curve"
+            )
         self._data_ws_cp = self._data_cp.index.to_numpy()
         self._data_cp = self._data_cp[self.col_cp].to_numpy()
 
@@ -208,21 +232,30 @@ class CpCtFromTwo(TurbineType):
             self._data_ct = PandasFileHelper.read_file(fpath, **self.rpars_ct)
         assert self._data_ct is not None
 
-        self._data_ct = self._data_ct.set_index(self.col_ws_ct_file).sort_index()
+        self._data_ct = (
+            self._data_ct[[self.col_ws_ct_file, self.col_ct]]
+            .astype(config.dtype_double)
+            .set_index(self.col_ws_ct_file)
+            .sort_index()
+        )
+        if (
+            self._data_ct.empty
+            or not np.isfinite(self._data_ct.reset_index()).to_numpy().all()
+        ):
+            raise ValueError(
+                f"Turbine type '{self.name}': Expected finite thrust curve data"
+            )
+        if not self._data_ct.index.is_unique:
+            raise ValueError(
+                f"Turbine type '{self.name}': Duplicate wind speeds in thrust curve"
+            )
         self._data_ws_ct = self._data_ct.index.to_numpy()
         self._data_ct = self._data_ct[self.col_ct].to_numpy()
 
-        if self.P_nominal is None and self.rho is not None:
-            D = self.D
-            assert D is not None, "Rotor diameter D not initialized"
-            area = np.pi * (D / 2) ** 2
-            self.P_nominal = (
-                0.5 * self.rho * area * np.max(self._data_cp) / FC.P_UNITS[self.P_unit]
+        if self._P_nominal is None:
+            self._inferred_P_nominal = self._cp_peak_power(
+                self._data_ws_cp, self._data_cp, self.rho
             )
-            if verbosity > 0:
-                print(
-                    f"Turbine type '{self.name}': Setting P_nominal = {self.P_nominal:.2f} {self.P_unit}"
-                )
 
         super().load_data(algo, loaded_data, force=force, verbosity=verbosity)
 
@@ -234,19 +267,18 @@ class CpCtFromTwo(TurbineType):
         iterations: int = 100,
         a: float = 0.55,
         b: float = 0.55,
+        *,
+        loaded_data: LoadedData | None = None,
     ) -> None:
         """
-        Modify the data such that a discontinuity
-        at cutin wind speed is avoided
+        Smooth the selected curves below their respective cut-in speeds.
 
         Parameters
         ----------
-        variable
-            The target variable
         modify_ct
             Flag for modification of the ct curve
         modify_P
-            Flag for modification of the power curve
+            Flag for modification of the power coefficient curve
         steps
             The number of wind speed steps between 0 and
             the cutin wind speed
@@ -256,6 +288,8 @@ class CpCtFromTwo(TurbineType):
             Coefficient for iterative mixing
         b
             Coefficient for iterative mixing
+        loaded_data
+            Destination for algorithm-owned curves. If omitted, update this model.
 
         """
         if modify_ct:
@@ -263,59 +297,22 @@ class CpCtFromTwo(TurbineType):
             ct = self._data_ct
             assert ws is not None and ct is not None
 
-            i = 0
-            try:
-                while i < len(ws) and (not modify_ct or ct[i] < 1e-5):
-                    i += 1
-            except IndexError:
-                raise IndexError(
-                    f"Turbine type '{self.name}': Failed not determine cutin wind speed. ws = {ws}, ct = {ct}"
-                )
-
-            if ws[i] > 0:
-                ws = ws[i:]
-                ct = ct[i:]
-
-                new_ws = np.linspace(0.0, ws[0], steps + 1, dtype=ws.dtype)
-                new_ct = np.zeros_like(new_ws)
-
-                new_ct[-1] = ct[0]
-                for it in range(iterations):
-                    new_ct[1:-1] = a * new_ct[:-2] + (1 - a) * new_ct[2:]
-
-                self._data_ws_ct = np.concatenate([new_ws[:-1], ws], axis=0)
-                self._data_ct = np.concatenate([new_ct[:-1], ct], axis=0)
+            ws, ct = self._smooth_cutin(ws, ct, 1e-5, steps, iterations, a)
+            if loaded_data is None:
+                self._data_ws_ct, self._data_ct = ws, ct
+            else:
+                self._store_cutin(loaded_data, FV.CT, ws, ct)
 
         if modify_P:
             ws = self._data_ws_cp
             cp = self._data_cp
             assert ws is not None and cp is not None
 
-            i = 0
-            try:
-                while i < len(ws) and (not modify_P or cp[i] < 0.001):
-                    i += 1
-            except IndexError:
-                raise IndexError(
-                    f"Turbine type '{self.name}': Failed not determine cutin wind speed. ws = {ws}, cp = {cp}"
-                )
-
-            if ws[i] > 0:
-                ws = ws[i:]
-                cp = cp[i:]
-
-                new_ws = np.linspace(0.0, ws[0], steps + 1, dtype=ws.dtype)
-                new_cp = np.zeros_like(new_ws)
-
-                new_cp[-1] = cp[0]
-                for it in range(iterations):
-                    new_cp[1:-1] = b * new_cp[:-2] + (1 - b) * new_cp[2:]
-
-                self._data_ws_cp = np.concatenate([new_ws[:-1], ws], axis=0)
-                self._data_cp = np.concatenate([new_cp[:-1], cp], axis=0)
-
-        if not modify_ct and not modify_P:
-            super().modify_cutin(modify_ct, modify_P)
+            ws, cp = self._smooth_cutin(ws, cp, 0.001, steps, iterations, b)
+            if loaded_data is None:
+                self._data_ws_cp, self._data_cp = ws, cp
+            else:
+                self._store_cutin(loaded_data, FV.P, ws, cp)
 
     def calculate(
         self,
@@ -354,14 +351,13 @@ class CpCtFromTwo(TurbineType):
         ws_ct = self._data_ws_ct
         data_cp = self._data_cp
         data_ct = self._data_ct
-        D = self.D
         assert (
             ws_cp is not None
             and ws_ct is not None
             and data_cp is not None
             and data_ct is not None
-            and D is not None
         )
+        D = fdata[FV.D][st_sel]
         rews2 = fdata[self.WSCT][st_sel]
         rews3 = fdata[self.WSCP][st_sel]
         rho = fdata[FV.RHO][st_sel]
@@ -380,13 +376,26 @@ class CpCtFromTwo(TurbineType):
             FV.P: fdata[FV.P],
             FV.CT: fdata[FV.CT],
         }
-        cp = factor_cp * np.interp(rews3, ws_cp, data_cp, left=0.0, right=0.0)
+        # Use the algorithm's smoothed curves only when supplied.
+        power_curve = self.var(f"cutin_{FV.P}")
+        thrust_curve = self.var(f"cutin_{FV.CT}")
+        cp = factor_cp * np.interp(
+            rews3,
+            mdata.get(f"{power_curve}_ws", ws_cp),
+            mdata.get(power_curve, data_cp),
+            left=0.0,
+            right=0.0,
+        )
         out[FV.P][st_sel] = (
             0.5 * rho * np.pi * (D / 2) ** 2 * cp * rews3**3 / FC.P_UNITS[self.P_unit]
         )
 
         out[FV.CT][st_sel] = factor_ct * np.interp(
-            rews2, ws_ct, data_ct, left=0.0, right=0.0
+            rews2,
+            mdata.get(f"{thrust_curve}_ws", ws_ct),
+            mdata.get(thrust_curve, data_ct),
+            left=0.0,
+            right=0.0,
         )
 
         return out
@@ -403,5 +412,6 @@ class CpCtFromTwo(TurbineType):
             The verbosity level
 
         """
-        super().finalize(algo, verbosity)
-        del self._data_ws_cp, self._data_ws_ct, self._data_cp, self._data_ct
+        if self.initialized:
+            super().finalize(algo, verbosity)
+            del self._data_ws_cp, self._data_ws_ct, self._data_cp, self._data_ct

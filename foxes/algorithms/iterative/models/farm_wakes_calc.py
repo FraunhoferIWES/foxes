@@ -204,6 +204,7 @@ class FarmWakesCalculation(FarmDataModel):
                 if self.urelax is not None:
                     res = self.urelax.calculate(algo, mdata, fdata, res)
                 fdata.update(res)
+                previous = {v: d[:, oi].copy() for v, d in amb_res.items()}
                 res = rotor.calculate(
                     algo,
                     mdata,
@@ -213,10 +214,14 @@ class FarmWakesCalculation(FarmDataModel):
                     store=True,
                 )
                 fdata.update(res)
+                for v, ambient in previous.items():
+                    refreshed = amb_res[v][:, oi]
+                    if not np.array_equal(ambient, refreshed, equal_nan=True):
+                        wake_res[v][:, oi] = refreshed + (wake_res[v][:, oi] - ambient)
                 weights = algo.get_from_chunk_store(FC.WEIGHT_RES, mdata=mdata)
                 wmdls = pwake2wmodels[pwake.name]
                 pwake.update_tdata(
-                    algo, mdata, fdata, tdata, wake_res, rwghts, wmdls, oi
+                    algo, mdata, fdata, tdata, amb_res, rwghts, wmdls, oi
                 )
 
         wake_res = deepcopy(amb_res)

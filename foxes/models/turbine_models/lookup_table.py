@@ -121,7 +121,7 @@ class LookupTable(TurbineModel):
             The verbosity level, 0 = silent
 
         """
-        if self._data is None:
+        if force or self._data is None:
             if isinstance(self.data_source, pd.DataFrame):
                 data = self.data_source
             else:
@@ -134,22 +134,26 @@ class LookupTable(TurbineModel):
                 print(f"{self.name}: Preparing interpolation data")
             if len(self.varmap):
                 data = data.rename(columns={c: v for v, c in self.varmap.items()})
-            data = data[self.input_vars + self.output_vars]
-            data.sort_values(by=self.input_vars, inplace=True)
+            columns = self.input_vars + self.output_vars
+            data = (
+                data[columns].astype(config.dtype_double).sort_values(self.input_vars)
+            )
+            if not np.isfinite(data[self.input_vars].to_numpy()).all():
+                raise ValueError(f"{self.name}: Expected finite lookup coordinates")
+            if not np.isfinite(data[self.output_vars].to_numpy()).all():
+                raise ValueError(f"{self.name}: Expected finite lookup outputs")
+            if data.duplicated(self.input_vars).any():
+                raise ValueError(f"{self.name}: Duplicate coordinates in lookup table")
             coords: dict[str, np.ndarray] = {
-                v: np.asarray(data[v].unique(), dtype=config.dtype_double)
-                for v in self.input_vars
+                v: np.sort(data[v].unique()) for v in self.input_vars
             }
-
-            dvars = {}
-            for oname in self.output_vars:
-                pivot_matrix = data.pivot_table(index=self.input_vars, values=[oname])
-                shape = tuple(len(coords[v]) for v in self.input_vars)
-                dvars[oname] = (
-                    self.input_vars,
-                    pivot_matrix.to_numpy(config.dtype_double).reshape(shape),
-                )
-
+            shape = tuple(len(coords[v]) for v in self.input_vars)
+            if data.empty or len(data) != np.prod(shape):
+                raise ValueError(f"{self.name}: Expected a complete lookup grid")
+            dvars = {
+                v: (self.input_vars, data[v].to_numpy().reshape(shape))
+                for v in self.output_vars
+            }
             self._data = xr.Dataset(coords=coords, data_vars=dvars)
 
             if verbosity > 1:
@@ -165,6 +169,9 @@ class LookupTable(TurbineModel):
         mdata: MData,
         fdata: FData,
         st_sel: slice | np.ndarray = slice(None),
+        *,
+        selected_inputs: dict[str, np.ndarray] | None = None,
+        output_vars: list[str] | None = None,
     ) -> dict[str, np.ndarray]:
         """
         Interpolate table outputs for selected farm entries.
@@ -180,12 +187,17 @@ class LookupTable(TurbineModel):
         st_sel
             A state slice or boolean state-turbine mask with shape
             ``(n_states, n_turbines)``.
+        selected_inputs
+            Optional replacement coordinates, already restricted to ``st_sel``.
+        output_vars
+            Outputs to interpolate; default is all configured outputs.
 
         Returns
         -------
         results
             Output-variable names mapped to arrays with dimensions
-            ``(FC.STATE, FC.TURBINE)``. Unselected entries are unchanged.
+            ``(FC.STATE, FC.TURBINE)``. A query with a NaN coordinate produces
+            NaN outputs; unselected entries are unchanged.
 
         Raises
         ------
@@ -195,10 +207,20 @@ class LookupTable(TurbineModel):
 
         """
         self.ensure_output_vars(algo, fdata)
+        selected_inputs = {} if selected_inputs is None else selected_inputs
         table = self._data
         assert table is not None, "Lookup table data not initialized"
+        if output_vars is None:
+            output_vars = self.output_vars
+        else:
+            table = table[output_vars]
+        out = {v: fdata[v] for v in output_vars}
+
+        # Assemble query coordinates without copying unselected farm entries.
         data = {
-            v: self.get_data(
+            v: selected_inputs[v]
+            if v in selected_inputs
+            else self.get_data(
                 v,
                 FC.STATE_TURBINE,
                 lookup="fs",
@@ -207,19 +229,28 @@ class LookupTable(TurbineModel):
             )
             for v in self.input_vars
         }
+        coordinates = iter(data.values())
+        first = next(coordinates)
+        if not out or not first.size:
+            return out
 
-        dims = {
-            v: ("_z") if len(data[v].shape) == 1 else ("_z", "_u")
-            for v in self.input_vars
-        }
+        # Exclude missing queries from strict bounds checking.
+        missing = np.isnan(first)
+        for coord in coordinates:
+            missing |= np.isnan(coord)
+        if missing.all():
+            for v in output_vars:
+                out[v][st_sel] = np.nan
+            return out
+
+        valid = ~missing if missing.any() else None
         indata = {
             v: xr.DataArray(
-                data[v],
-                dims=dims[v],
+                coord if valid is None else coord[valid],
+                dims=("_z",) if valid is not None or coord.ndim == 1 else ("_z", "_u"),
             )
-            for v in self.input_vars
+            for v, coord in data.items()
         }
-        del data, dims
 
         iargs = dict(bounds_error=True)
         iargs.update(self._iargs)
@@ -246,9 +277,18 @@ class LookupTable(TurbineModel):
             )
             raise e
 
-        out = {}
-        for v in self.output_vars:
-            out[v] = fdata[v]
-            out[v][st_sel] = odata[v].to_numpy()
+        for v in output_vars:
+            values = odata[v].to_numpy()
+            if valid is None:
+                out[v][st_sel] = values
+            else:
+                padded = np.full(valid.shape, np.nan, dtype=values.dtype)
+                padded[valid] = values
+                out[v][st_sel] = padded
 
         return out
+
+    def finalize(self, algo: Algorithm, verbosity: int = 0) -> None:
+        """Finalize the model and release the prepared lookup table."""
+        super().finalize(algo, verbosity=verbosity)
+        self._data = None

@@ -32,6 +32,21 @@ Rotor models
 Rotor models evaluate the flow field at the rotor and compute ambient rotor equivalent quantities, for example the rotor averaged
 background wind speed. The list of available models and also rotor point visualizations can be found in the rotor model visualization example.
 
+Rotor-effective speeds use the commanded yaw and clip negative aggregate
+axial moments to zero. :class:`~foxes.models.rotor_models.line.VerticalLineRotor`
+samples the rotor's vertical diameter, and
+:class:`~foxes.models.rotor_models.line.HorizontalLineRotor` samples its horizontal
+diameter in the yawed rotor plane. Their model-book keys are ``vertical<N>``
+and ``horizontal<N>``, where ``N`` is the number of points. Each point is
+weighted by its disc-strip area; append ``_raw`` for uniform weights.
+
+Weighted grids keep their overlap weights and place outside cell centres at
+the centroid of the corresponding in-disc samples. To use your own geometry,
+register an :class:`~foxes.models.rotor_models.explicit.ExplicitRotor` in
+``mbook.rotor_models``. Supply rotor-frame points in units of rotor radius and
+nonnegative weights that sum to one. Explicit ``calc_vars`` must include any
+``REWS2`` or ``REWS3`` required by the selected turbine types.
+
 .. _turbine-types:
 
 Turbine types
@@ -39,6 +54,14 @@ Turbine types
 Turbine type models define rotor diameter and hub height, and provide thrust coefficient and power yield depending on rotor equivalent quantities.
 They are either chosen from the provided static data by their model name (e.g. *DTU10MW*),
 or added to the model book.
+
+Power and thrust lookups can use different corrected speeds without changing
+the rotor model's reported REWS. ``P_nominal`` uses ``P_unit``, like the power
+curve. An explicit rating takes precedence over file metadata and inference.
+Otherwise, the rating is the maximum tabulated power, or the peak of the
+interpolated Cp power curve when a reference density and scalar type diameter
+are available.
+Iterative cut-in smoothing does not change curves used by other calculations.
 
 For example, a turbine type of a 5 MW turbine based on a csv file with
 columns *ws* for wind speed, *P* for power and *ct* for thrust

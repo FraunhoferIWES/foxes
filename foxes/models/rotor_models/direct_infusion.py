@@ -38,26 +38,15 @@ class DirectMDataInfusion(CentreRotor):
         turbine_coord
             The mdata coordinate that represents turbine names. By default,
             the second coordinate is used as a candidate if the mdata variable
-            has three dimensions.
+            has three dimensions. A custom dimension must be in original
+            farm order; the standard turbine dimension is reordered upstream.
         kwargs
             Additional parameters for RotorModel class
         """
         super().__init__(**kwargs)
-        self.svars2mdvars = svars2mdvars
+        self.svars2mdvars = None if svars2mdvars is None else dict(svars2mdvars)
         self.mdata_vars = mdata_vars
         self.turbine_coord = turbine_coord
-
-    def input_variables(self) -> list[str]:
-        """
-        The input variables which are required by the model.
-
-        Returns
-        -------
-        input_vars
-            The input variable names
-
-        """
-        return []
 
     def output_farm_vars(self, algo: Algorithm) -> list[str]:
         """
@@ -74,33 +63,28 @@ class DirectMDataInfusion(CentreRotor):
             The output variable names
 
         """
-        if self.svars2mdvars is None:
-            self.svars2mdvars = {v: v for v in algo.states.output_point_vars(algo)}
-
+        # Resolve optional mappings for this run without changing the configuration.
         if self.calc_vars is None:
-            vrs = list(self.svars2mdvars.keys())
-            assert FV.WEIGHT not in vrs, (
-                f"Rotor '{self.name}': svars2mdvars keys {vrs}  contain '{FV.WEIGHT}', please remove"
+            vrs = (
+                algo.states.output_point_vars(algo)
+                if self.svars2mdvars is None
+                else self.svars2mdvars
             )
-
-            if FV.WS in vrs:
-                self.calc_vars = [FV.REWS] + [v for v in vrs if v != FV.WS]
-            else:
-                self.calc_vars = vrs
-
-            if algo.farm_controller.needs_rews2() and FV.REWS2 not in self.calc_vars:
-                self.calc_vars.append(FV.REWS2)
-            if algo.farm_controller.needs_rews3() and FV.REWS3 not in self.calc_vars:
-                self.calc_vars.append(FV.REWS3)
-
-            self.calc_vars = sorted(self.calc_vars)
-
-        if FV.WEIGHT not in self.calc_vars:
-            self.calc_vars.append(FV.WEIGHT)
-            if FV.WEIGHT not in self.svars2mdvars:
-                self.svars2mdvars[FV.WEIGHT] = FV.WEIGHT
-
-        return self.calc_vars
+            calc_vars = [v for v in vrs if v not in (FV.WS, FV.WEIGHT)]
+            if FV.WS in vrs and FV.REWS not in calc_vars:
+                calc_vars.append(FV.REWS)
+            if algo.farm_controller.needs_rews2() and FV.REWS2 not in calc_vars:
+                calc_vars.append(FV.REWS2)
+            if algo.farm_controller.needs_rews3() and FV.REWS3 not in calc_vars:
+                calc_vars.append(FV.REWS3)
+            calc_vars.sort()
+        else:
+            calc_vars = list(self.calc_vars)
+        input_vars = self.input_variables()
+        calc_vars = [v for v in calc_vars if v not in input_vars]
+        if FV.WEIGHT not in calc_vars:
+            calc_vars.append(FV.WEIGHT)
+        return calc_vars
 
     def calculate(
         self,
@@ -130,7 +114,8 @@ class DirectMDataInfusion(CentreRotor):
             The rotor point weights, or None for automatic
             for this rotor. Shape: (n_rpoints,)
         store
-            Flag for storing ambient rotor point results
+            Store ambient rotor-point results. With ``downwind_index``, update
+            only that turbine's cached data.
         downwind_index
             Only compute for index in the downwind order
 
@@ -143,14 +128,21 @@ class DirectMDataInfusion(CentreRotor):
         """
         self.ensure_output_vars(algo, fdata)
 
+        # Reuse coordinates when provided and otherwise build only the selection.
+        if rpoints is None and FC.ROTOR_POINTS in mdata:
+            rpoints = mdata[FC.ROTOR_POINTS]
         if rpoints is None:
-            rpoints = mdata.get(
-                FC.ROTOR_POINTS, self.get_rotor_points(algo, mdata, fdata)
-            )
-        if downwind_index is not None:
+            rpoints = self.get_rotor_points(algo, mdata, fdata, downwind_index)
+        elif downwind_index is not None:
             rpoints = rpoints[:, downwind_index, None]
         if rpoint_weights is None:
-            rpoint_weights = mdata.get_item(FC.TWEIGHTS, self.rotor_point_weights())
+            rpoint_weights = (
+                mdata[FC.TWEIGHTS]
+                if FC.TWEIGHTS in mdata
+                else self.rotor_point_weights()
+            )
+        assert isinstance(rpoint_weights, np.ndarray)
+        if store and downwind_index is None:
             algo.add_to_chunk_store(
                 FC.ROTOR_WEIGHTS,
                 rpoint_weights,
@@ -161,10 +153,13 @@ class DirectMDataInfusion(CentreRotor):
         tdata = cast(TData, TData.from_tpoints(rpoints, rpoint_weights))
         sres = {}
         mdvs = self.mdata_vars if self.mdata_vars is not None else list(mdata.keys())
-        if self.svars2mdvars is None:
-            self.output_farm_vars(algo)
-        assert self.svars2mdvars is not None
-        for v, w in self.svars2mdvars.items():
+        mapping = (
+            {v: v for v in algo.states.output_point_vars(algo)}
+            if self.svars2mdvars is None
+            else dict(self.svars2mdvars)
+        )
+        mapping.setdefault(FV.WEIGHT, FV.WEIGHT)
+        for v, w in mapping.items():
             tdata.add(
                 v,
                 data=np.full_like(rpoints[..., 0], np.nan),
@@ -187,7 +182,7 @@ class DirectMDataInfusion(CentreRotor):
                 dims = mdata.dims[mdv]
 
                 # skip coordinates in the search:
-                if dims == (mdv,):
+                if not dims or dims == (mdv,):
                     continue
 
                 # find variable index in last data array dimension
@@ -216,6 +211,13 @@ class DirectMDataInfusion(CentreRotor):
                             f"Rotor '{self.name}': mdata variable '{mdv}' has unexpected dimensions {dims} for variable '{w}', expected ({FC.STATE}, {tcoord})"
                         )
 
+                        if dims[1] != FC.TURBINE:
+                            order = fdata[FV.ORDER]
+                            if downwind_index is not None:
+                                order = order[:, downwind_index, None]
+                            mdat = np.take_along_axis(mdat, order, axis=1)
+                        elif downwind_index is not None:
+                            mdat = mdat[:, downwind_index, None]
                         tdata[v][:] = mdat[:, :, None]
 
                     else:
@@ -229,12 +231,17 @@ class DirectMDataInfusion(CentreRotor):
                     break
 
             if v not in sres:
-                if v == FV.WEIGHT:
-                    n_states = algo.n_states
-                    assert n_states is not None, (
-                        f"Rotor '{self.name}': algo.n_states is not set"
-                    )
-                    tdata[v][:] = 1 / n_states
+                if v == FV.WEIGHT and w == FV.WEIGHT:
+                    for key in (algo.states.var(FV.WEIGHT), FV.WEIGHT):
+                        if key in mdata and mdata.dims[key] == (FC.STATE,):
+                            tdata[v][:] = mdata[key][:, None, None]
+                            break
+                    else:
+                        n_states = algo.n_states
+                        assert n_states is not None, (
+                            f"Rotor '{self.name}': algo.n_states is not set"
+                        )
+                        tdata[v][:] = 1 / n_states
                 else:
                     raise ValueError(
                         f"Rotor '{self.name}': mdata variable '{w}' not found in any of the mdata variables {mdvs}"
@@ -244,10 +251,11 @@ class DirectMDataInfusion(CentreRotor):
             raise KeyError(f"Rotor '{self.name}': Missing '{FV.WEIGHT}' in tdata")
 
         if store:
-            s = None if downwind_index is None else np.s_[:, downwind_index, ...]
+            # Keep the singleton turbine axis on both sides of the cache update.
+            s = None if downwind_index is None else np.s_[:, [downwind_index], ...]
             algo.add_to_chunk_store(
                 FC.ROTOR_POINTS,
-                rpoints if downwind_index is None else rpoints[:, 0, ...],
+                rpoints,
                 dims=(FC.STATE, FC.TURBINE, FC.ROTOR_POINT, FC.XYH),
                 mdata=mdata,
                 subset=s,
@@ -265,9 +273,7 @@ class DirectMDataInfusion(CentreRotor):
             ):
                 algo.add_to_chunk_store(
                     FC.WEIGHT_RES,
-                    tdata[FV.WEIGHT]
-                    if downwind_index is None
-                    else tdata[FV.WEIGHT][:, 0, ...],
+                    tdata[FV.WEIGHT],
                     dims=(FC.STATE, FC.TURBINE, FC.ROTOR_POINT),
                     mdata=mdata,
                     subset=s,

@@ -549,7 +549,7 @@ def _run_state_smoke(cls, tmp_path):
         farm = _farm(["NREL5MW"], n_turbines=2, H=113.0)
     else:
         farm = _farm(["NREL5MW"], n_turbines=2, H=90.0)
-    rotor = "level10" if "MultiHeight" in name else "centre"
+    rotor = "vertical10" if "MultiHeight" in name else "centre"
     wakes = (
         ["Bastankhah2014_linear_k1_02"]
         if "MultiHeight" in name
@@ -910,8 +910,12 @@ def _run_rotor_model_smoke(cls):
         )
         mbook, type_alias = _mbook_with_ttype()
         turbine_models = [type_alias]
-    elif name == "LevelRotor":
-        rotor = cls(3)
+    elif name in {"VerticalLineRotor", "HorizontalLineRotor", "ExplicitRotor"}:
+        rotor = (
+            cls([[0, 0, -0.5], [0, 0, 0.5]], [0.25, 0.75])
+            if name == "ExplicitRotor"
+            else cls(3)
+        )
         states = foxes.input.states.SingleStateStates(
             ws=8.0, wd=270.0, ti=0.08, rho=1.225
         )

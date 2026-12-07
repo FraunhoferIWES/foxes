@@ -13,6 +13,13 @@ python3 run.py -h
 python3 run.py
 ```
 
+The default `state_turbine_plot` shows REWS against state index for the two
+controller-driven turbines. Use `--ref_xy X Y` to change the dynamic
+background reference point or `--background0` to disable it. The input wind
+speeds are used by default; `--dynamic_ws` applies the
+[dyn_wakes](../dyn_wakes/README.md) wind-speed sinusoid without overriding
+the yaw controller.
+
 Select the original flow animation through model-book outputs:
 
 ```console
@@ -21,7 +28,7 @@ uv run run.py -s my_states.csv --debug -R farm_results -o create_mp4
 uv run run.py -s my_states.csv -o create_gif create_mp4
 ```
 
-Supply a time-indexed CSV with `WS` and `WD` columns.
+Supply a time-indexed CSV with `WS` and `WD` (or `ws` and `wd`) columns.
 These write `ani_WS.gif` or `ani_WS.mp4`; MP4 requires ffmpeg.
 At `-v 2` or higher, animation outputs print `Writing <path>` when encoding
 begins, independently of the example's quiet algorithm settings.
@@ -43,11 +50,13 @@ frame counts and encoder settings; `-v 3` adds per-frame progress. `-v 0` is qui
 
 Use `-R/--results NAME [NAME ...]` for the calculation results (default:
 `farm_results`). `-r` remains the rotor shortcut. Use `-o/--outputs NAME [NAME ...]` for
-subsequent output models (default: `create_turbine_gif`). Each output receives the
-collected `farm_results`, or `None` when that key is absent. Results from both stages
+subsequent output models. An explicit list replaces `state_turbine_plot`;
+request it alongside an animation to get both. The REWS plot uses the
+accumulated iterator data even when `--results` requests only power.
+Results from both stages
 are printed by key, followed by their value on a new line. `-nf/--nofig` skips plots,
-animations and their image-only point calculations, including image files. Explicit
-numerical slices, point data and NetCDF writers still run.
+animations and their image-only point calculations, including image files.
+Farm NetCDF writers still run.
 
 ```console
 python run.py --nofig

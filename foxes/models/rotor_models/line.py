@@ -1,51 +1,53 @@
 from __future__ import annotations
 
-import numpy as np
+from abc import abstractmethod
 from typing import TYPE_CHECKING, Any
 
-from foxes.core import RotorModel
-from foxes.config import config
+import numpy as np
+
 import foxes.variables as FV
+from foxes.config import config
+from foxes.core import RotorModel
 
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
     from foxes.core.model import LoadedData
 
 
-class LevelRotor(RotorModel):
-    """
-    The weighted regular rotor level model, composed of
-    of n points between lower and upper blade tip.
-    Calculates a height-dependent REWS
-    """
+class _LineRotor(RotorModel):
+    """Shared disc-strip quadrature along a rotor-frame axis."""
 
-    def __init__(
-        self, n: int, reduce: bool = True, nint: int = 200, **kwargs: Any
-    ) -> None:
+    def __init__(self, n: int, reduce: bool = True, **kwargs: Any) -> None:
         """
         Parameters
         ----------
         n
-            The number of points along the vertical direction
+            Positive number of evenly spaced points along the rotor diameter.
         reduce
-            Flag for calculating the weight of every element according
-            to the rotor diameter at the respective height level
-        nint
-            Integration steps per element
-        name
-            The model name
+            Weight each point by the exact area of its disc strip.
+            Otherwise use uniform weights.
         kwargs
-            Addition parameters for the base model
+            Additional parameters for :class:`~foxes.core.rotor_model.RotorModel`.
         """
         super().__init__(**kwargs)
 
-        self.n = n
+        if (
+            isinstance(n, (bool, np.bool_))
+            or not isinstance(n, (int, np.integer))
+            or n < 1
+        ):
+            raise ValueError(f"{type(self).__name__}: n must be a positive integer")
+        self.n = int(n)
         self.reduce = reduce
-        self.nint = nint
 
     def __repr__(self) -> str:
         r = "" if self.reduce else ", reduce=False"
         return f"{type(self).__name__}(n={self.n}){r}"
+
+    @property
+    @abstractmethod
+    def _line_axis(self) -> int:
+        """Index of the sampled axis in rotor-frame coordinates."""
 
     def initialize(
         self,
@@ -80,44 +82,25 @@ class LevelRotor(RotorModel):
             and "extra_data", a dict with non-array additional data.
 
         """
+        # Reuse prepared quadrature unless initialization was requested again.
+        prepare = force or not self.initialized
         loaded_data = super().initialize(
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
+        if not prepare:
+            return loaded_data
 
-        delta = 2.0 / self.n
-        y = [-1.0 + (i + 0.5) * delta for i in range(self.n)]
-        x: np.ndarray = np.zeros(self.n, dtype=config.dtype_double)
-
-        self.dpoints: np.ndarray = np.zeros([self.n, 3], dtype=config.dtype_double)
-        self.dpoints[:, 1] = x
-        self.dpoints[:, 2] = y
+        # Place a point at the midpoint of each strip along the sampled axis.
+        edges = np.linspace(-1.0, 1.0, self.n + 1)
+        self.dpoints = np.zeros((self.n, 3), dtype=config.dtype_double)
+        self.dpoints[:, self._line_axis] = 0.5 * (edges[:-1] + edges[1:])
 
         if self.reduce:
-            self.weights: np.ndarray = np.zeros((self.n), dtype=config.dtype_double)
-            hx = np.linspace(1, -1, self.nint)
-
-            for i in range(0, self.n):
-                d = delta / self.nint
-                hy = [y[i] - delta / 2.0 + (k + 0.5) * d for k in range(self.nint)]
-                pts: np.ndarray = np.zeros(
-                    (self.nint, self.nint, 2), dtype=config.dtype_double
-                )
-                pts[:, :, 0], pts[:, :, 1] = np.meshgrid(hx, hy, indexing="ij")
-
-                d = np.linalg.norm(pts, axis=2)
-                self.weights[i] = np.sum(d <= 1.0) / self.nint**2
-
-            sel = self.weights > 0.0
-            self.dpoints = self.dpoints[sel]
-            self.weights = self.weights[sel]
-            self.weights /= np.sum(self.weights)
-
+            # Integrate the unit disc's width between strip edges.
+            area = edges * np.sqrt(1.0 - edges**2) + np.arcsin(edges)
+            self.weights = np.asarray(np.diff(area) / np.pi, dtype=config.dtype_double)
         else:
-            self.dpoints[:, 1] = x
-            self.dpoints[:, 2] = y
-            self.weights = np.ones(self.n, dtype=config.dtype_double) / self.n
-
-        self.weights = np.asarray(self.weights, dtype=config.dtype_double)
+            self.weights = np.full(self.n, 1.0 / self.n, dtype=config.dtype_double)
 
         return loaded_data
 
@@ -176,3 +159,22 @@ class LevelRotor(RotorModel):
 
         """
         return self.weights
+
+
+class VerticalLineRotor(_LineRotor):
+    """Sample a vertical line through the rotor centre, one point per horizontal strip."""
+
+    @property
+    def _line_axis(self) -> int:
+        return 2
+
+
+class HorizontalLineRotor(_LineRotor):
+    """Sample a horizontal line through the rotor centre, one point per vertical strip.
+
+    The line runs side to side in the rotor plane and turns with nacelle yaw.
+    """
+
+    @property
+    def _line_axis(self) -> int:
+        return 1

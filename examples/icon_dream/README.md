@@ -12,11 +12,16 @@ a time period January till March 2024:
 iconDream2foxes "/path/to/icon/dream/output/folder" baltic 2024 1 2024 3
 ```
 
-2. Download the EuroWindWake wind farm data base, using the provided tool `eww2foxes`:
+2. Download the EuroWindWakes wind farm database and power curves. Pin v2
+to use the same release as the paths below:
 
 ```console
-eww2foxes "/path/to/eww/output/folder"
+eww2foxes "/path/to/eww/output/folder" --version v2
 ```
+
+Omit `--version` to download the latest Zenodo release, or run
+`eww2foxes --list-versions` to list the available versions. Use the `vN`
+directory printed by the command in both paths below.
 
 ## Check options
 
@@ -31,7 +36,7 @@ python3 run.py -h
 Now run the `run.py` script, giving it the above folders, e.g.
 
 ```console
-python3 run.py "/path/to/icon/dream/output/folder/nc/baltic/*.nc" "/path/to/eww/output/folder/eww_opendatabase.csv" "/path/to/eww/output/folder/power_curves"
+python3 run.py "/path/to/icon/dream/output/folder/nc/baltic/*.nc" "/path/to/eww/output/folder/v2/eww_opendatabase.csv" "/path/to/eww/output/folder/v2/power_curves"
 ```
 
 ## Output selection and automated runs

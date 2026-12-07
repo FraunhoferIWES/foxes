@@ -37,7 +37,7 @@ class RotorModel(FarmDataModel):
             automatically.
         """
         super().__init__()
-        self.calc_vars = calc_vars
+        self.calc_vars = None if calc_vars is None else list(calc_vars)
 
     @abstractmethod
     def input_variables(self) -> list[str]:
@@ -67,10 +67,9 @@ class RotorModel(FarmDataModel):
             The output variable names.
 
         """
-        states = algo.states
-        farm_controller = algo.farm_controller
-
         if self.calc_vars is None:
+            states = algo.states
+            farm_controller = algo.farm_controller
             calc_vars: list[str]
             vrs = states.output_point_vars(algo)
             assert FV.WEIGHT not in vrs, (
@@ -91,12 +90,12 @@ class RotorModel(FarmDataModel):
         else:
             calc_vars = list(self.calc_vars)
 
-        calc_vars = [v for v in calc_vars if v not in self.input_variables()]
+        input_vars = self.input_variables()
+        calc_vars = [v for v in calc_vars if v not in input_vars]
 
         if FV.WEIGHT not in calc_vars:
             calc_vars.append(FV.WEIGHT)
 
-        self.calc_vars = calc_vars
         return calc_vars
 
     @abstractmethod
@@ -146,7 +145,11 @@ class RotorModel(FarmDataModel):
         pass
 
     def get_rotor_points(
-        self, algo: Algorithm, mdata: MData, fdata: FData
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        downwind_index: int | None = None,
     ) -> np.ndarray:
         """
         Calculate rotor points from design points.
@@ -159,36 +162,33 @@ class RotorModel(FarmDataModel):
             The model data.
         fdata
             The farm data.
+        downwind_index
+            Select one turbine in downwind order. ``None`` selects all turbines.
 
         Returns
         -------
         points
-            The rotor points with shape ``(n_states, n_turbines, n_rpoints, 3)``.
+            Rotor points with shape ``(n_states, n_turbines, n_rpoints, 3)`` or
+            ``(n_states, 1, n_rpoints, 3)`` for a selected turbine.
 
         """
 
-        n_states = mdata.n_states
-        n_points = self.n_rotor_points()
-        n_turbines = algo.n_turbines
-        dpoints = self.design_points()
-        D = fdata[FV.D]
+        # Slice before building the basis or allocating any rotor-point arrays.
+        sel = np.s_[:] if downwind_index is None else np.s_[:, [downwind_index]]
+        yaw = fdata[FV.YAW][sel]
+        rax = np.zeros((*yaw.shape, 3, 3), dtype=config.dtype_double)
+        rax[..., 0, :2] = wd2uv(yaw, axis=-1)
+        rax[..., 1, 0] = -rax[..., 0, 1]
+        rax[..., 1, 1] = rax[..., 0, 0]
+        rax[..., 2, 2] = 1
 
-        rax: np.ndarray = np.zeros(
-            (n_states, n_turbines, 3, 3), dtype=config.dtype_double
+        # Scale and translate in place to avoid a second full coordinate array.
+        points = np.empty(
+            (*yaw.shape, self.n_rotor_points(), 3), dtype=config.dtype_double
         )
-        n = rax[:, :, 0, 0:2]
-        m = rax[:, :, 1, 0:2]
-        n[:] = wd2uv(fdata[FV.YAW], axis=-1)
-        m[:] = np.stack([-n[:, :, 1], n[:, :, 0]], axis=-1)
-        rax[:, :, 2, 2] = 1
-
-        points: np.ndarray = np.zeros(
-            (n_states, n_turbines, n_points, 3), dtype=config.dtype_double
-        )
-        points[:] = fdata[FV.TXYH][:, :, None, :]
-        points[:] += (
-            0.5 * D[:, :, None, None] * np.einsum("stad,pa->stpd", rax, dpoints)
-        )
+        np.einsum("stad,pa->stpd", rax, self.design_points(), out=points)
+        points *= 0.5 * fdata[FV.D][sel][..., None, None]
+        points += fdata[FV.TXYH][sel][:, :, None, :]
 
         return points
 
@@ -224,10 +224,8 @@ class RotorModel(FarmDataModel):
         """
         Evaluate rotor-point results.
 
-        This function modifies ``fdata`` for either all turbines or one turbine
-        per state, depending on the ``states_turbine`` setting. In the latter
-        case, the turbine dimension of the rotor-point results is expected to have
-        size one.
+        Modify all turbines, or one turbine per state when ``downwind_index``
+        is given. The latter case requires a singleton target axis.
 
         Parameters
         ----------
@@ -244,127 +242,80 @@ class RotorModel(FarmDataModel):
         downwind_index
             The index in the downwind order.
         copy_to_ambient
-            If ``True``, the ``fdata`` results are copied to ambient variables
-            after calculation.
+            Copy the updated results to ambient variables, leaving unselected
+            turbines unchanged.
         set_wd
             If ``True``, the wind direction is updated.
 
+        Notes
+        -----
+        Reverse flow contributes signed axial moments. Negative aggregate
+        moments are clipped to zero before taking the corresponding root.
         """
-        if self.calc_vars is None:
-            self.output_farm_vars(algo)
-        assert self.calc_vars is not None
+        # Resolve requested fields locally so running models remain read-only.
+        calc_vars = [v for v in self.output_farm_vars(algo) if set_wd or v != FV.WD]
+        calc_vars.extend(
+            v for v in (FV.REWS2, FV.REWS3) if v in fdata and v not in calc_vars
+        )
 
-        for v in [FV.REWS2, FV.REWS3]:
-            if v in fdata and v not in self.calc_vars:
-                self.calc_vars.append(v)
-
-        uvp = None
-        uv = None
-        if (
-            FV.WS in self.calc_vars
-            or FV.WD in self.calc_vars
-            or FV.YAW in self.calc_vars
-            or FV.REWS in self.calc_vars
-            or FV.REWS2 in self.calc_vars
-            or FV.REWS3 in self.calc_vars
-        ):
-            wd = tdata[FV.WD]
-            ws = tdata[FV.WS]
-            uvp = wd2uv(wd, ws, axis=-1)
+        # Evaluate wind-vector outputs before projecting onto the yaw direction.
+        vector_vars = set(calc_vars).intersection((FV.WS, FV.WD, FV.YAW))
+        rews_vars = set(calc_vars).intersection((FV.REWS, FV.REWS2, FV.REWS3))
+        if vector_vars:
+            uvp = wd2uv(tdata[FV.WD], tdata[FV.WS], axis=-1)
             uv = np.einsum("stpd,p->std", uvp, rpoint_weights)
+            del uvp
+            if FV.WS in vector_vars:
+                self._set_res(fdata, FV.WS, np.linalg.norm(uv, axis=-1), downwind_index)
+            for v in vector_vars.intersection((FV.WD, FV.YAW)):
+                self._set_res(fdata, v, uv2wd(uv, axis=-1), downwind_index)
 
-        wd = None
-        vdone = []
-        for v in self.calc_vars:
-            if (set_wd and v == FV.WD) or v == FV.YAW:
-                if wd is None:
-                    assert uv is not None
-                    wd = uv2wd(uv, axis=-1)
-                self._set_res(fdata, v, wd, downwind_index)
-                vdone.append(v)
-            elif v == FV.WS:
-                assert uv is not None
-                ws = np.linalg.norm(uv, axis=-1)
-                self._set_res(fdata, v, ws, downwind_index)
-                del ws
-                vdone.append(v)
-        del uv, wd
-
-        if (
-            FV.REWS in self.calc_vars
-            or FV.REWS2 in self.calc_vars
-            or FV.REWS3 in self.calc_vars
-        ):
-            assert uvp is not None
-            if downwind_index is None:
-                yaw = fdata[FV.YAW].copy()
-            else:
-                yaw = fdata[FV.YAW][:, downwind_index, None]
-            nax = wd2uv(yaw, axis=-1)
-            wsp = np.einsum("stpd,std->stp", uvp, nax)
-
-            for v in self.calc_vars:
-                if v == FV.REWS:
-                    rews = np.maximum(np.einsum("stp,p->st", wsp, rpoint_weights), 0.0)
-                    self._set_res(fdata, v, rews, downwind_index)
-                    del rews
-                    vdone.append(v)
-
-                elif v == FV.REWS2:
-                    # For highly inhomogeneous wind fields
-                    # and multiple rotor points some of the uv
-                    # vectors may have negative projections onto the
-                    # turbine axis direction:
-                    if uvp.shape[2] > 1:
-                        rews2 = np.sqrt(
-                            np.maximum(
-                                np.einsum(
-                                    "stp,p->st", np.sign(wsp) * wsp**2, rpoint_weights
-                                ),
-                                0.0,
-                            )
-                        )
-                    else:
-                        rews2 = np.sqrt(np.einsum("stp,p->st", wsp**2, rpoint_weights))
-                    self._set_res(fdata, v, rews2, downwind_index)
-                    del rews2
-                    vdone.append(v)
-
+        if rews_vars:
+            # Project directly without materializing a two-component point field.
+            yaw = fdata[FV.YAW]
+            if downwind_index is not None:
+                yaw = yaw[:, downwind_index, None]
+            dtype = np.result_type(tdata[FV.WD], tdata[FV.WS], yaw, np.float32)
+            wsp = np.subtract(tdata[FV.WD], yaw[..., None], dtype=dtype)
+            np.deg2rad(wsp, out=wsp)
+            np.cos(wsp, out=wsp)
+            wsp *= tdata[FV.WS]
+            for v in (FV.REWS, FV.REWS2, FV.REWS3):
+                if v not in rews_vars:
+                    continue
+                if v == FV.REWS2:
+                    moment = np.abs(wsp)
+                    moment *= wsp
+                else:
+                    if v == FV.REWS3:
+                        np.power(wsp, 3, out=wsp)
+                    moment = wsp
+                res = np.einsum("stp,p->st", moment, rpoint_weights)
+                del moment
+                np.maximum(res, 0.0, out=res)
+                if v == FV.REWS2:
+                    np.sqrt(res, out=res)
                 elif v == FV.REWS3:
-                    # For highly inhomogeneous wind fields
-                    # and multiple rotor points some of the uv
-                    # vectors may have negative projections onto the
-                    # turbine axis direction:
-                    if uvp.shape[2] > 1:
-                        rews3 = np.maximum(
-                            np.einsum("stp,p->st", wsp**3, rpoint_weights), 0.0
-                        ) ** (1.0 / 3.0)
-                    else:
-                        rews3 = (np.einsum("stp,p->st", wsp**3, rpoint_weights)) ** (
-                            1.0 / 3.0
-                        )
-                    self._set_res(fdata, v, rews3, downwind_index)
-                    del rews3
-                    vdone.append(v)
+                    np.cbrt(res, out=res)
+                self._set_res(fdata, v, res, downwind_index)
 
-            del wsp
-        del uvp
-
-        for v in self.calc_vars:
-            if not (v == FV.WD and not set_wd):
-                if (
-                    v not in vdone
-                    and (
-                        fdata[v].shape[1] > 1
-                        or downwind_index is None
-                        or downwind_index == 0
-                    )
-                    and not (v == FV.WD and not set_wd)
-                ):
-                    res = np.einsum("stp,p->st", tdata[v], rpoint_weights)
-                    self._set_res(fdata, v, res, downwind_index)
-                if copy_to_ambient and v in FV.var2amb:
-                    fdata[FV.var2amb[v]] = fdata[v].copy()
+        # Average scalar fields and copy only the evaluated ambient columns.
+        for v in calc_vars:
+            if (
+                v not in vector_vars
+                and v not in rews_vars
+                and (fdata[v].shape[1] > 1 or downwind_index in (None, 0))
+            ):
+                res = np.einsum("stp,p->st", tdata[v], rpoint_weights)
+                self._set_res(fdata, v, res, downwind_index)
+            if copy_to_ambient and v in FV.var2amb:
+                amb = FV.var2amb[v]
+                if downwind_index is None:
+                    fdata.add(amb, fdata[v].copy(), fdata.dims[v])
+                else:
+                    if amb not in fdata:
+                        fdata.add(amb, np.full_like(fdata[v], np.nan), fdata.dims[v])
+                    self._set_res(fdata, amb, fdata[v], downwind_index)
 
     def calculate(
         self,
@@ -394,7 +345,8 @@ class RotorModel(FarmDataModel):
             The rotor-point weights, or ``None`` for automatic selection for this
             rotor. Shape is ``(n_rpoints,)``.
         store
-            Flag for storing ambient rotor-point results.
+            Store ambient rotor-point results in the chunk store. If
+            ``downwind_index`` is given, update only that turbine's cached data.
         downwind_index
             Only compute for the selected index in the downwind order.
 
@@ -407,22 +359,27 @@ class RotorModel(FarmDataModel):
         """
         self.ensure_output_vars(algo, fdata)
 
+        # Reuse explicit or loaded coordinates without evaluating the fallback.
+        if rpoints is None and FC.ROTOR_POINTS in mdata:
+            rpoints = mdata[FC.ROTOR_POINTS]
         if rpoints is None:
-            rpoints = mdata.get(
-                FC.ROTOR_POINTS, self.get_rotor_points(algo, mdata, fdata)
-            )
-        assert isinstance(rpoints, np.ndarray)
-        if downwind_index is not None:
+            rpoints = self.get_rotor_points(algo, mdata, fdata, downwind_index)
+        elif downwind_index is not None:
             rpoints = rpoints[:, downwind_index, None]
         if rpoint_weights is None:
-            rpoint_weights = mdata.get_item(FC.TWEIGHTS, self.rotor_point_weights())
+            rpoint_weights = (
+                mdata[FC.TWEIGHTS]
+                if FC.TWEIGHTS in mdata
+                else self.rotor_point_weights()
+            )
+        assert isinstance(rpoint_weights, np.ndarray)
+        if store and downwind_index is None:
             algo.add_to_chunk_store(
                 FC.ROTOR_WEIGHTS,
                 rpoint_weights,
                 dims=(FC.ROTOR_POINT,),
                 mdata=mdata,
             )
-        assert isinstance(rpoint_weights, np.ndarray)
 
         tdata = cast(TData, TData.from_tpoints(rpoints, rpoint_weights))
         states = algo.states
@@ -442,10 +399,11 @@ class RotorModel(FarmDataModel):
             )
 
         if store:
-            s = None if downwind_index is None else np.s_[:, downwind_index, ...]
+            # Keep the turbine axis to match the single-turbine state results.
+            s = None if downwind_index is None else np.s_[:, [downwind_index], ...]
             algo.add_to_chunk_store(
                 FC.ROTOR_POINTS,
-                rpoints if downwind_index is None else rpoints[:, 0, ...],
+                rpoints,
                 dims=(FC.STATE, FC.TURBINE, FC.ROTOR_POINT, FC.XYH),
                 mdata=mdata,
                 subset=s,
@@ -464,9 +422,7 @@ class RotorModel(FarmDataModel):
             ):
                 algo.add_to_chunk_store(
                     FC.WEIGHT_RES,
-                    tdata[FV.WEIGHT]
-                    if downwind_index is None
-                    else tdata[FV.WEIGHT][:, 0, ...],
+                    tdata[FV.WEIGHT],
                     dims=(FC.STATE, FC.TURBINE, FC.ROTOR_POINT),
                     mdata=mdata,
                     subset=s,
