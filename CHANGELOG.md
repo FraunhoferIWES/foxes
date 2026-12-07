@@ -1351,3 +1351,8 @@ This major version introduces the concept of `Engines` which handle the chunking
     result selection omitted yaw misalignment.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2](https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2)
+
+## v1.10.3
+
+
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3](https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3)
