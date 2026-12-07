@@ -68,6 +68,16 @@ def _populate_rotor_models(book: ModelBook) -> None:
     book.rotor_models["centre"] = fm.rotor_models.CentreRotor()
     book.rotor_models["direct_mdata"] = fm.rotor_models.DirectMDataInfusion()
 
+    for suffix, reduce in (("_raw", False), ("", True)):
+        book.rotor_models.add_factory(
+            fm.rotor_models.GridRotor,
+            f"grid_n<n>_m<m>{suffix}",
+            kwargs=dict(reduce=reduce),
+            n=int,
+            m=int,
+            hints={"n": "(Horizontal point count)", "m": "(Vertical point count)"},
+            example_vars={"n": 3, "m": 5},
+        )
     book.rotor_models.add_factory(
         fm.rotor_models.GridRotor,
         "grid<n2>_raw",

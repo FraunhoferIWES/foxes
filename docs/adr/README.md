@@ -65,6 +65,7 @@ all of them.
 | [0052](0052-line-rotor-models.md) | Accepted | Name line rotor models and factories by sampling orientation. |
 | [0053](0053-explicit-rotor-quadrature.md) | Accepted | Use in-disc grid samples and expose explicit rotor quadrature. |
 | [0054](0054-eww-release-selection.md) | Accepted | Resolve EuroWindWakes releases on Zenodo and cache them in separate version directories. |
+| [0055](0055-rectangular-rotor-grids.md) | Accepted | Share rectangular quadrature between grid rotors and grid partial wakes while retaining square-grid shortcuts. |
 
 ## When To Add An ADR
 

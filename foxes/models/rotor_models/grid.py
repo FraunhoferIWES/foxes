@@ -1,11 +1,14 @@
+"""Regular-grid quadrature in the rotor plane."""
+
 from __future__ import annotations
 
-import numpy as np
 from typing import TYPE_CHECKING, Any
 
-from foxes.core import RotorModel
-from foxes.config import config
+import numpy as np
+
 import foxes.variables as FV
+from foxes.config import config
+from foxes.core import RotorModel
 
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
@@ -13,50 +16,60 @@ if TYPE_CHECKING:
 
 
 class GridRotor(RotorModel):
-    """
-    The weighted regular grid rotor model, composed maximally
-    of n x n points, possibly kicking out the outside points.
+    """Rotor quadrature on a regular grid with independent axis counts.
+
+    Raises
+    ------
+    ValueError
+        If ``n``, ``m`` (when supplied), or ``nint`` is not a positive integer.
     """
 
     def __init__(
-        self, n: int, reduce: bool = True, nint: int = 200, **kwargs: Any
+        self,
+        n: int,
+        m: int | None = None,
+        reduce: bool = True,
+        nint: int = 200,
+        **kwargs: Any,
     ) -> None:
         """
         Parameters
         ----------
         n
-            Positive number of points along each side of the grid.
+            Number of grid cells along the horizontal rotor-plane axis.
+        m
+            Number of grid cells along the vertical rotor-plane axis.
+            ``None`` uses ``n``.
         reduce
             Weight cells by their overlap with the rotor disc and drop cells
             with zero weight. Outside centres with nonzero overlap move to
             the centroid of their in-disc midpoint samples. Otherwise use
             uniform weights on the full grid.
         nint
-            Positive number of midpoint samples per axis in boundary cells.
+            Number of midpoint samples per axis in boundary cells.
         kwargs
-            Addition parameters for the base model
+            Additional parameters for the base rotor model.
         """
         super().__init__(**kwargs)
 
-        if (
-            isinstance(n, (bool, np.bool_))
-            or not isinstance(n, (int, np.integer))
-            or n < 1
-        ):
-            raise ValueError(f"{type(self).__name__}: n must be a positive integer")
-        if (
-            isinstance(nint, (bool, np.bool_))
-            or not isinstance(nint, (int, np.integer))
-            or nint < 1
-        ):
-            raise ValueError(f"{type(self).__name__}: nint must be a positive integer")
+        m = n if m is None else m
+        for name, count in (("n", n), ("m", m), ("nint", nint)):
+            if (
+                isinstance(count, (bool, np.bool_))
+                or not isinstance(count, (int, np.integer))
+                or count < 1
+            ):
+                raise ValueError(
+                    f"{type(self).__name__}: {name} must be a positive integer"
+                )
         self.n = int(n)
+        self.m = int(m)
         self.reduce = reduce
         self.nint = int(nint)
 
     def __repr__(self) -> str:
-        r = "" if self.reduce else ", reduce=False"
-        return f"{type(self).__name__}(n={self.n}){r}"
+        raw = "" if self.reduce else ", reduce=False"
+        return f"{type(self).__name__}(n={self.n}, m={self.m}{raw})"
 
     def initialize(
         self,
@@ -65,31 +78,23 @@ class GridRotor(RotorModel):
         force: bool = False,
         verbosity: int = 0,
     ) -> LoadedData:
-        """
-        Initializes the model.
+        """Prepare the grid design points and weights for rotor evaluation.
 
         Parameters
         ----------
         algo
-            The calculation algorithm
+            The calculation algorithm.
         loaded_data
-            Data that has already been loaded, to be extended by this function.
-            Keys are "coords", a dict with entries `dim_name_str -> dim_array`;
-            "data_vars", a dict with entries `name_str -> (dim_tuple, data_ndarray)`;
-            and "extra_data", a dict with non-array additional data.
+            Previously loaded model data, or ``None`` to start a new collection.
         force
-            Overwrite existing data
+            Rebuild the grid even if the model is already initialized.
         verbosity
-            The verbosity level, 0 = silent
+            The verbosity level, where ``0`` is silent.
 
         Returns
         -------
         loaded_data
-            The loaded data, containing keys "coords", "data_vars", and "extra_data".
-            Keys are "coords", a dict with entries `dim_name_str -> dim_array`;
-            "data_vars", a dict with entries `name_str -> (dim_tuple, data_ndarray)`;
-            and "extra_data", a dict with non-array additional data.
-
+            The base model's loaded data. The prepared grid stays on the rotor.
         """
         # Reuse prepared quadrature unless initialization was requested again.
         prepare = force or not self.initialized
@@ -100,44 +105,47 @@ class GridRotor(RotorModel):
             return loaded_data
 
         # Store grid points at cell midpoints.
-        n_points = self.n * self.n
-        delta = 2.0 / self.n
-        xvals = -1.0 + (np.arange(self.n) + 0.5) * delta
-        x, y = np.meshgrid(xvals, xvals, indexing="ij")
-        self.__dpoints = np.zeros((n_points, 3), dtype=config.dtype_double)
-        self.__dpoints[:, 1] = x.ravel()
-        self.__dpoints[:, 2] = y.ravel()
+        n_points = self.n * self.m
+        dy, dz = 2.0 / self.n, 2.0 / self.m
+        yvals = -1.0 + (np.arange(self.n) + 0.5) * dy
+        zvals = -1.0 + (np.arange(self.m) + 0.5) * dz
+        y, z = np.meshgrid(yvals, zvals, indexing="ij")
+        dpoints = np.zeros((self.n, self.m, 3), dtype=config.dtype_double)
+        dpoints[:, :, 1] = y
+        dpoints[:, :, 2] = z
 
         if self.reduce:
             # Only cells crossing the disc boundary require midpoint sampling.
-            half = delta / 2.0
-            abs_x, abs_y = np.abs(x), np.abs(y)
-            inside = (abs_x + half) ** 2 + (abs_y + half) ** 2 <= 1.0
+            hy, hz = dy / 2.0, dz / 2.0
+            abs_y, abs_z = np.abs(y), np.abs(z)
+            inside = (abs_y + hy) ** 2 + (abs_z + hz) ** 2 <= 1.0
             nearest_sq = (
-                np.maximum(abs_x - half, 0.0) ** 2 + np.maximum(abs_y - half, 0.0) ** 2
+                np.maximum(abs_y - hy, 0.0) ** 2 + np.maximum(abs_z - hz, 0.0) ** 2
             )
             weights = inside.astype(config.dtype_double)
-            offsets = (np.arange(self.nint) + 0.5) * (delta / self.nint)
+            midpoints = np.arange(self.nint) + 0.5
+            y_offsets = midpoints * (dy / self.nint)
+            z_offsets = midpoints * (dz / self.nint)
             for i, j in zip(*np.nonzero(~inside & (nearest_sq < 1.0))):
-                sx = x[i, j] - half + offsets
-                sy = y[i, j] - half + offsets
-                radius_sq = sx[:, None] ** 2 + sy[None, :] ** 2
+                sy = y[i, j] - hy + y_offsets
+                sz = z[i, j] - hz + z_offsets
+                radius_sq = sy[:, None] ** 2 + sz[None, :] ** 2
                 valid = radius_sq <= 1.0
                 count = np.count_nonzero(valid)
                 weights[i, j] = count / self.nint**2
-                if count and x[i, j] ** 2 + y[i, j] ** 2 > 1.0:
-                    self.__dpoints[i * self.n + j, 1:] = (
-                        np.dot(sx, valid.sum(axis=1)) / count,
-                        np.dot(sy, valid.sum(axis=0)) / count,
+                if count and y[i, j] ** 2 + z[i, j] ** 2 > 1.0:
+                    dpoints[i, j, 1:] = (
+                        np.dot(sy, valid.sum(axis=1)) / count,
+                        np.dot(sz, valid.sum(axis=0)) / count,
                     )
 
             # Retain the nonzero cells in grid order and normalize their weights.
-            weights = weights.ravel()
             sel = weights > 0.0
-            self.__dpoints = self.__dpoints[sel]
+            self.__dpoints = dpoints[sel]
             self.__weights = weights[sel]
             self.__weights /= np.sum(self.__weights)
         else:
+            self.__dpoints = dpoints.reshape(n_points, 3)
             self.__weights = np.full(
                 n_points, 1.0 / n_points, dtype=config.dtype_double
             )
@@ -157,45 +165,35 @@ class GridRotor(RotorModel):
         return [FV.D, FV.TXYH, FV.YAW]
 
     def n_rotor_points(self) -> int:
-        """
-        The number of rotor points
+        """The number of retained rotor grid points.
 
         Returns
         -------
-        n_rpoints
-            The number of rotor points
-
+        n_points
+            The number of grid cells with positive weight after initialization.
         """
         return len(self.__weights)
 
     def design_points(self) -> np.ndarray:
-        """
-        The rotor model design points.
-
-        Design points are formulated in rotor plane
-        (x,y,z)-coordinates in rotor frame, such that
-        - (0,0,0) is the centre point,
-        - (1,0,0) is the point radius * n_rotor_axis
-        - (0,1,0) is the point radius * n_rotor_side
-        - (0,0,1) is the point radius * n_rotor_up
+        """The retained grid points in rotor-frame coordinates.
 
         Returns
         -------
-        dpoints
-            The design points, shape: (n_points, 3)
-
+        points
+            The cached array with dimensions ``(FC.ROTOR_POINT, FC.XYH)``.
+            The axial component is zero and the horizontal and vertical
+            components are in units of rotor radius. Cells are ordered
+            horizontally with the vertical index varying fastest.
         """
         return self.__dpoints
 
     def rotor_point_weights(self) -> np.ndarray:
-        """
-        The weights of the rotor points
+        """The normalized weights of the retained grid points.
 
         Returns
         -------
         weights
-            The weights of the rotor points,
-            add to one, shape: (n_rpoints,)
-
+            The cached array with dimension ``FC.ROTOR_POINT``, in design-point
+            order and summing to one.
         """
         return self.__weights

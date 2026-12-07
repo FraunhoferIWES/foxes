@@ -467,8 +467,10 @@ in `extra_data` merely to avoid declaring its dimensions.
 	`rotor_models`, `wake_models`, `wake_frames`, and `ground_models`.
 - Registered keys are public identifiers. Follow the established family style;
 	do not normalize existing mixed-case turbine names or underscored model names.
-- Factory templates use angle-bracket placeholders, for example `grid<n2>`.
-	Placeholder names match converted constructor concepts and include validation.
+- Factory templates use angle-bracket placeholders, for example
+	`grid_n<n>_m<m>`. For rotor-plane grids, `n` counts horizontal cells and `m`
+	counts vertical cells before clipping. Placeholder names match converted
+	constructor concepts and include validation.
 - Coefficient tokens accept standard floating-point notation and compact
 	leading-zero notation: `0.04` and `004` both represent `0.04`. Use the shared
 	factory coefficient parser for wake growth, `kTI` and deflection coefficients.

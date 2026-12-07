@@ -1354,5 +1354,14 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.3
 
+- Rotor models:
+  - Grid rotors and grid partial wakes use the same points and weights for
+    independent horizontal (`n`) and vertical (`m`) counts. Select
+    `grid_n<n>_m<m>` or append `_raw` for uniform weights. Existing square-grid
+    keys such as `grid9` still work. In Python, omit `m` for a square grid and
+    pass `reduce` and `nint` by keyword if previously passed positionally.
+- Documentation:
+  - Add low-, medium-, and high-density rectangular grids to the rotor model
+    notebook.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3](https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3)

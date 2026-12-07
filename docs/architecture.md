@@ -866,6 +866,10 @@ model-book reachability tests verify actual construction without lookup caching.
 The `vertical<N>` and `horizontal<N>` factories select the orientation of line
 rotor quadrature; `_raw` selects uniform weights. See
 [ADR-0052](adr/0052-line-rotor-models.md).
+Grid rotors and grid partial wakes share quadrature for matching
+`grid_n<n>_m<m>` keys, with independent horizontal and vertical counts.
+The `_raw` suffix selects uniform weights; existing square-grid keys remain
+available. See [ADR-0055](adr/0055-rectangular-rotor-grids.md).
 `ExplicitRotor` accepts caller-supplied design points and weights; it has no
 fixed model-book key. See [ADR-0053](adr/0053-explicit-rotor-quadrature.md).
 
@@ -1213,8 +1217,9 @@ subprocess.
 	WindIO disables it to retain source support for requested flow grids; explicit
 	selections and interpolation policy remain unchanged. See
 	[ADR-0044](adr/0044-explicit-farm-cropping.md).
-- FOXES scientific plots, animations, notebooks and other visual assets use
-	free design under [ADR-0030](adr/0030-free-design.md). Sphinx documentation
+- FOXES scientific plots, animations, notebooks (including the rotor grid
+	examples) and other visual assets use free design under
+	[ADR-0030](adr/0030-free-design.md). Sphinx documentation
 	follows the [Fraunhofer IWES UI guide](fraunhofer-design/ui-guidelines.md),
 	with authoritative design tokens adapted by `docs/source/_static/iwes-tokens.css`
 	and theme overrides in `docs/source/_static/iwes.css`. The custom `iwes`

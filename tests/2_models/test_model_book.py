@@ -11,6 +11,7 @@ from foxes.utils.factory import _parse_coefficient
 
 _FACTORY_TOKENS = {
     "n": ["3", "5"],
+    "m": ["2", "4"],
     "n2": ["9", "16"],
     "step": ["10", "100"],
     "chunksize": ["2", "10"],
@@ -69,6 +70,16 @@ def test_partial_grid_factory_converts_total_points_to_rotor_side():
     assert ModelBook().partial_wakes["grid9"].rotor.n == 3
 
 
+@pytest.mark.parametrize("suffix, reduce", [("", True), ("_raw", False)])
+def test_rectangular_grid_factories_use_independent_axis_counts(suffix, reduce):
+    book = ModelBook()
+    name = f"grid_n3_m5{suffix}"
+    for rotor in (book.rotor_models[name], book.partial_wakes[name].rotor):
+        assert isinstance(rotor, GridRotor)
+        assert (rotor.n, rotor.m) == (3, 5)
+        assert rotor.reduce is reduce
+
+
 @pytest.mark.parametrize(
     "name, minutes",
     [("timelines_30s", 0.5), ("timelines_2min", 2.0), ("seq_dyn_wakes_60s", 1.0)],
@@ -102,6 +113,7 @@ def test_model_book_contents_filter_models_and_factories(capsys):
     output = capsys.readouterr().out
     assert output.startswith("rotor_models\n")
     assert "grid<n2>" in output
+    assert "grid_n<n>_m<m>" in output
     assert "vertical<n>" not in output
     assert "wake_models\n" not in output
 
