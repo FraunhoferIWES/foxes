@@ -1362,12 +1362,13 @@ This major version introduces the concept of `Engines` which handle the chunking
     pass `reduce` and `nint` by keyword if previously passed positionally.
 - Documentation:
   - Add low-, medium-, and high-density rectangular grids to the rotor model
-    notebook.
+    notebook, and explain rectangular grid selection in the Models guide.
 - Bug fixes:
   - Fixed a crash in `Downwind` farm calculations with `PopulationStates`
     when recalculating rotor inflow after a wake model has cached data.
-  - Geographic turbine layouts spanning UTM zones use the configured
-    projection when available. Farm-centre zone inference also handles the
-    antimeridian. This requires `utm` 0.8.1 or newer.
+  - Geographic turbine layouts spanning UTM zones no longer reject an existing
+    projection when the inferred zone differs. Farm-centre inference no longer
+    picks a distant zone for layouts crossing the antimeridian. This requires
+    `utm` 0.8.1 or newer.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3](https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3)

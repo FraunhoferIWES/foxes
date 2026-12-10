@@ -46,7 +46,8 @@ weighted by its disc-strip area; append ``_raw`` for uniform weights.
 Select ``grid_n3_m5`` for three horizontal columns and five vertical rows
 in the rotor plane. When constructing a
 :class:`~foxes.models.rotor_models.grid.GridRotor`, omit ``m`` to set it to
-``n``. For square grids, ``grid<n2>`` is a shortcut: ``grid9`` selects the
+``n``. If you previously passed ``reduce`` or ``nint`` positionally, pass them
+by keyword now. For square grids, ``grid<n2>`` is a shortcut: ``grid9`` selects the
 same grid as ``grid_n3_m3``. Weighted grids drop cells with zero overlap
 and move outside cell centres to the centroid of their in-disc samples.
 Append ``_raw`` to keep every cell midpoint with uniform weights.

@@ -26,7 +26,9 @@ arrow==1.4.0
     # via isoduration
 ast-serialize==0.13.1
     # via mypy
-astroid==4.3.4
+astroid==4.3.4 ; python_full_version < '3.11'
+    # via sphinx-autoapi
+astroid==4.4.1 ; python_full_version >= '3.11'
     # via sphinx-autoapi
 asttokens==3.0.2
     # via stack-data
@@ -39,7 +41,7 @@ attrs==26.1.0
     #   referencing
 autograd==1.9.1
     # via pymoo
-babel==2.18.0
+babel==2.19.0
     # via
     #   jupyterlab-server
     #   sphinx
@@ -49,7 +51,7 @@ bleach==6.4.0
     # via nbconvert
 cdo==1.6.1
     # via foxes
-certifi==2026.10.23
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
@@ -68,7 +70,7 @@ cftime==1.6.5 ; python_full_version < '3.11'
     # via netcdf4
 cftime==1.6.6.1 ; python_full_version >= '3.11'
     # via netcdf4
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via requests
 click==8.5.1
     # via
@@ -76,12 +78,12 @@ click==8.5.1
     #   distributed
     #   jupyter-cache
     #   ray
-cloudpickle==3.1.2
+cloudpickle==3.1.3
     # via
     #   dask
     #   distributed
     #   pygmo
-cma==4.5.0
+cma==4.6.0
     # via pymoo
 colorama==0.4.6 ; sys_platform == 'win32'
     # via
@@ -101,7 +103,7 @@ contourpy==1.4.0 ; python_full_version >= '3.12'
     # via matplotlib
 cycler==0.12.1
     # via matplotlib
-dask==2026.8.0
+dask==2026.11.0
     # via
     #   dask-jobqueue
     #   distributed
@@ -110,7 +112,7 @@ dask-jobqueue==0.9.0
     # via foxes
 debugpy==1.8.22
     # via ipykernel
-decorator==5.3.1 ; python_full_version < '3.11'
+decorator==5.3.2 ; python_full_version < '3.11'
     # via ipython
 defusedxml==0.7.1
     # via nbconvert
@@ -122,7 +124,7 @@ dill==0.4.1
     # via multiprocess
 distlib==0.4.4
     # via virtualenv
-distributed==2026.8.0
+distributed==2026.11.0
     # via
     #   dask-jobqueue
     #   foxes
@@ -134,11 +136,11 @@ docutils==0.22.4 ; python_full_version >= '3.11' and python_full_version < '3.13
     # via
     #   myst-parser
     #   sphinx
-docutils==0.23 ; python_full_version >= '3.13'
+docutils==0.23.1 ; python_full_version >= '3.13'
     # via
     #   myst-parser
     #   sphinx
-exceptiongroup==1.3.1 ; python_full_version < '3.11'
+exceptiongroup==1.3.2 ; python_full_version < '3.11'
     # via
     #   anyio
     #   ipython
@@ -152,7 +154,7 @@ filelock==4.1.0 ; python_full_version < '3.11'
     #   python-discovery
     #   ray
     #   virtualenv
-filelock==4.2.10 ; python_full_version >= '3.11'
+filelock==4.3.3 ; python_full_version >= '3.11'
     # via
     #   python-discovery
     #   ray
@@ -163,9 +165,9 @@ flexparser==0.4
     # via pint
 fonttools==4.65.0 ; python_full_version < '3.11'
     # via matplotlib
-fonttools==4.68.0 ; python_full_version >= '3.11'
+fonttools==4.69.1 ; python_full_version >= '3.11'
     # via matplotlib
-foxes-opt==0.9.1
+foxes-opt==0.9.3
     # via foxes
 fqdn==1.6.0
     # via jsonschema
@@ -173,7 +175,7 @@ fsspec==2026.9.0
     # via dask
 geopandas==1.1.4 ; python_full_version < '3.11'
     # via foxes
-geopandas==1.2.0 ; python_full_version >= '3.11'
+geopandas==1.2.1 ; python_full_version >= '3.11'
     # via foxes
 graphemeu==0.7.2
     # via alive-progress
@@ -187,11 +189,11 @@ h5py==3.16.0
     # via foxes
 httpcore==1.0.9
     # via httpx
-httpx==0.28.1
+httpx==0.29.0
     # via jupyterlab
 identify==2.6.20
     # via pre-commit
-idna==3.20
+idna==3.21
     # via
     #   anyio
     #   httpx
@@ -233,13 +235,13 @@ ipython==8.39.0 ; python_full_version < '3.11'
     #   ipywidgets
     #   jupyter-console
     #   myst-nb
-ipython==9.18.1 ; python_full_version >= '3.11'
+ipython==9.19.1 ; python_full_version >= '3.11'
     # via
     #   ipykernel
     #   ipywidgets
     #   jupyter-console
     #   myst-nb
-ipython-pygments-lexers==1.1.1 ; python_full_version >= '3.11'
+ipython-pygments-lexers==1.2.0 ; python_full_version >= '3.11'
     # via ipython
 ipywidgets==8.1.9
     # via
@@ -275,7 +277,11 @@ jsonschema-specifications==2025.9.1
     # via jsonschema
 jupyter==1.1.1
     # via foxes
-jupyter-builder==1.3.0
+jupyter-builder==1.3.0 ; python_full_version < '3.11'
+    # via
+    #   jupyterlab
+    #   notebook
+jupyter-builder==1.3.1 ; python_full_version >= '3.11'
     # via
     #   jupyterlab
     #   notebook
@@ -313,7 +319,7 @@ jupyter-server==2.21.1
     #   notebook-shim
 jupyter-server-terminals==0.5.4
     # via jupyter-server
-jupyterlab==4.6.6
+jupyterlab==4.6.7
     # via
     #   foxes
     #   jupyter
@@ -332,13 +338,13 @@ lark==1.3.1
     # via rfc3987-syntax
 lazy-importer==0.1.0 ; python_full_version >= '3.11' and python_full_version < '3.15'
     # via importlib-metadata
-librt==0.16.0 ; platform_python_implementation != 'PyPy'
+librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
 locket==1.0.0
     # via
     #   distributed
     #   partd
-lxml==6.1.3
+lxml==6.2.1
     # via lxml-html-clean
 lxml-html-clean==0.4.7
     # via foxes
@@ -394,7 +400,9 @@ multiprocess==0.70.19
 mypy==2.4.1
     # via foxes
 mypy-extensions==1.2.0
-    # via mypy
+    # via
+    #   librt
+    #   mypy
 myst-nb==1.4.0
     # via foxes
 myst-parser==4.0.1 ; python_full_version < '3.11'
@@ -434,7 +442,7 @@ netcdf4==1.7.5.1.post1 ; python_full_version >= '3.11'
     #   foxes-opt
 nodeenv==1.12.0
     # via pre-commit
-notebook==7.6.5
+notebook==7.6.6
     # via jupyter
 notebook-shim==0.2.4
     # via
@@ -484,7 +492,7 @@ numpy==2.4.6 ; python_full_version == '3.11.*'
     #   scipy
     #   shapely
     #   xarray
-numpy==2.5.4 ; python_full_version >= '3.12'
+numpy==2.5.5 ; python_full_version >= '3.12'
     # via
     #   autograd
     #   cftime
@@ -510,7 +518,7 @@ objsize==0.8.0
     # via foxes
 overrides==7.7.0 ; python_full_version < '3.12'
     # via jupyter-server
-packaging==26.3
+packaging==26.4
     # via
     #   cdo
     #   dask
@@ -538,7 +546,7 @@ pandas==2.3.3 ; python_full_version < '3.11'
     #   geopandas
     #   metpy
     #   xarray
-pandas==3.1.1 ; python_full_version >= '3.11'
+pandas==3.1.2 ; python_full_version >= '3.11'
     # via
     #   foxes
     #   geopandas
@@ -575,7 +583,7 @@ platformdirs==4.12.4 ; python_full_version < '3.11'
     #   pint
     #   pooch
     #   virtualenv
-platformdirs==4.14.5 ; python_full_version >= '3.11'
+platformdirs==4.14.9 ; python_full_version >= '3.11'
     # via
     #   jupyter-core
     #   moocore
@@ -613,11 +621,11 @@ pycparser==3.11 ; python_full_version < '3.11' and implementation_name != 'PyPy'
     # via cffi
 pycparser==3.12 ; python_full_version >= '3.11' and implementation_name != 'PyPy'
     # via cffi
-pydantic==2.14.3
+pydantic==2.14.4
     # via
     #   pydantic-extra-types
     #   sphinx-immaterial
-pydantic-core==2.50.4
+pydantic-core==2.50.5
     # via pydantic
 pydantic-extra-types==2.11.1
     # via sphinx-immaterial
@@ -668,7 +676,7 @@ python-dateutil==4.0.0 ; python_full_version >= '3.11'
     #   jupyter-client
     #   matplotlib
     #   pandas
-python-discovery==1.9.5
+python-discovery==1.9.10
     # via virtualenv
 python-json-logger==4.2.0
     # via jupyter-events
@@ -679,7 +687,7 @@ pywinpty==3.1.2 ; os_name == 'nt'
     #   jupyter-server
     #   jupyter-server-terminals
     #   terminado
-pyyaml==6.0.3
+pyyaml==6.0.4
     # via
     #   dask
     #   distributed
@@ -697,7 +705,9 @@ pyzmq==27.3.0
     #   jupyter-client
     #   jupyter-console
     #   jupyter-server
-ray==2.60.0
+ray==2.60.1 ; python_full_version < '3.11'
+    # via foxes
+ray==2.61.0 ; python_full_version >= '3.11'
     # via foxes
 referencing==0.37.0
     # via
@@ -766,13 +776,13 @@ six==1.17.0
     #   cdo
     #   python-dateutil
     #   rfc3339-validator
-snowballstemmer==3.1.1
+snowballstemmer==3.2.1
     # via sphinx
 sortedcontainers==2.4.0
     # via distributed
 soupsieve==2.10 ; python_full_version < '3.11.5'
     # via beautifulsoup4
-soupsieve==4.1 ; python_full_version >= '3.11.5'
+soupsieve==4.1.4 ; python_full_version >= '3.11.5'
     # via beautifulsoup4
 sphinx==8.1.3 ; python_full_version < '3.11'
     # via
@@ -804,7 +814,7 @@ sphinx==9.2.0 ; python_full_version >= '3.13'
     #   sphinx-immaterial
 sphinx-autoapi==3.9.0
     # via foxes
-sphinx-immaterial==0.13.11
+sphinx-immaterial==0.13.12
     # via foxes
 sphinxcontrib-applehelp==2.0.0
     # via sphinx
@@ -818,9 +828,9 @@ sphinxcontrib-qthelp==2.0.0
     # via sphinx
 sphinxcontrib-serializinghtml==2.0.0
     # via sphinx
-sqlalchemy==2.0.57 ; python_full_version < '3.11'
+sqlalchemy==2.0.59 ; python_full_version < '3.11'
     # via jupyter-cache
-sqlalchemy==2.1.8 ; python_full_version >= '3.11'
+sqlalchemy==2.1.10 ; python_full_version >= '3.11'
     # via jupyter-cache
 stack-data==0.6.3
     # via ipython
@@ -857,7 +867,7 @@ tornado==6.5.10 ; python_full_version < '3.11'
     #   jupyterlab
     #   notebook
     #   terminado
-tornado==6.6.1 ; python_full_version >= '3.11'
+tornado==6.6.2 ; python_full_version >= '3.11'
     # via
     #   distributed
     #   foxes
@@ -923,9 +933,9 @@ urllib3==2.8.0
     # via requests
 utm==0.9.0
     # via foxes
-virtualenv==21.15.6
+virtualenv==21.16.0
     # via pre-commit
-wcwidth==0.9.4
+wcwidth==0.9.6
     # via prompt-toolkit
 webcolors==25.10.0
     # via jsonschema
@@ -944,7 +954,12 @@ xarray==2025.6.1 ; python_full_version < '3.11'
     #   foxes
     #   foxes-opt
     #   metpy
-xarray==2026.9.0 ; python_full_version >= '3.11'
+xarray==2026.9.0 ; python_full_version == '3.11.*'
+    # via
+    #   foxes
+    #   foxes-opt
+    #   metpy
+xarray==2026.12.0 ; python_full_version >= '3.12'
     # via
     #   foxes
     #   foxes-opt
