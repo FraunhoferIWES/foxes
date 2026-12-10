@@ -1,6 +1,7 @@
 import foxes
 import foxes.variables as FV
 import numpy as np
+import pytest
 from xarray import Dataset
 
 from foxes.algorithms.downwind.models.population import (
@@ -127,8 +128,10 @@ def test_population_states_load_chunk_data_preload_is_noop():
     assert "mock_var" not in mdata
 
 
-def test_population_states_ignores_data_without_dimensions():
+@pytest.mark.parametrize("load_mode", ["preload", "fly"])
+def test_population_states_ignores_data_without_dimensions(monkeypatch, load_mode):
     states = _FlyStatesMock(2)
+    states.load_mode = load_mode
     pstates = PopulationStates(states, n_pop=2)
     loaded_data = {"coords": {}, "data_vars": {}, "extra_data": {}}
     pstates.load_data(None, loaded_data)
@@ -145,21 +148,28 @@ def test_population_states_ignores_data_without_dimensions():
         states_i0=0,
         name="mdata_test",
     )
+    wake_cache = {"source": 0}
+    mdata.add("wake_cache", wake_cache, None)
+    mdata.add("scalar", np.array(7.0), ())
     fdata = FData(
-        data={
-            FC.STATE: np.arange(2, dtype=np.int32),
-            FC.TURBINE: np.arange(1, dtype=np.int32),
-        },
-        dims={
-            FC.STATE: (FC.STATE,),
-            FC.TURBINE: (FC.TURBINE,),
-        },
+        data={FC.STATE: np.arange(2), FC.TURBINE: np.arange(1)},
+        dims={FC.STATE: (FC.STATE,), FC.TURBINE: (FC.TURBINE,)},
     )
-    fdata[("weight", 1)] = np.ones((2, 1))
+    fdata[(FV.WEIGHT, 1)] = np.ones((2, 1))
     tdata = TData.from_points(np.zeros((2, 1, 3)), mdata=mdata)
-    tdata.add("weight", np.ones((2, 1, 1)), (FC.STATE, FC.TARGET, FC.TPOINT))
+    tdata.add(FV.WEIGHT, np.ones((2, 1, 1)), (FC.STATE, FC.TARGET, FC.TPOINT))
 
-    pstates.calculate(None, mdata, fdata, tdata)
+    def calculate(algo, mdata, fdata, tdata):
+        assert "wake_cache" not in mdata
+        assert (FV.WEIGHT, 1) not in fdata
+        assert mdata.dims["scalar"] == ()
+        return {FV.WS: np.full((2, 1, 1), mdata["scalar"])}
+
+    monkeypatch.setattr(states, "calculate", calculate)
+    results = pstates.calculate(None, mdata, fdata, tdata)
+
+    np.testing.assert_array_equal(results[FV.WS], np.full((2, 1, 1), 7.0))
+    assert mdata["wake_cache"] == wake_cache
 
 
 def test_population_states_reapplies_mapping_after_reinitialization():

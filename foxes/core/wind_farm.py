@@ -39,13 +39,15 @@ class WindFarm:
         boundary
             The wind farm boundary.
         input_is_lonlat
-            Whether the input coordinates are given as lon/lat. If True, the
-            coordinates are converted to UTM as specified by the utm_zone
-            parameter.
+            Whether turbine coordinates are longitude and latitude in degrees.
+            All turbines are projected into a single UTM zone, even if they
+            straddle a zone boundary.
         utm_zone
-            Method for setting the UTM zone in the config if it is not already
-            set. Supported options include values such as "from_turbine_X",
-            "from_farm", "XA", a (lon, lat) tuple, or None.
+            Use ``None`` to use the configured zone. With geographic inputs,
+            ``"from_farm"`` infers the zone from the farm centre and
+            ``"from_turbine_X"`` from turbine position ``X`` in the list, but
+            only when no zone is configured. A zone string such as ``"32U"``
+            or a ``(lon, lat)`` reference must agree with any configured zone.
         """
         self.name = name
         self.__turbines: list[Turbine] = []
@@ -89,10 +91,19 @@ class WindFarm:
         """
         Return the list of wind turbines.
 
+        On first access, lock the farm and project geographic turbine positions
+        into the common UTM zone.
+
         Returns
         -------
         turbines
             The wind turbines.
+
+        Raises
+        ------
+        ValueError
+            If geographic positions have no zone selection or an explicit
+            zone conflicts with the configured zone.
 
         """
         if not self.__locked:
@@ -108,10 +119,17 @@ class WindFarm:
                     raise ValueError(
                         f"WindFarm '{self.name}': input_is_lonlat is True, but config.utm_zone and utm_zone are None"
                     )
-                if self.__utm_zone is None:
+                if self.__utm_zone is None or (
+                    self.__utm_zone == "from_farm" and config.utm_zone_set
+                ):
                     zone = config.utm_zone
                 elif self.__utm_zone == "from_farm":
                     lonlat = np.mean(self.__lonlat, axis=0)
+                    longitudes = self.__lonlat[:, 0]
+                    if longitudes.size and np.ptp(longitudes) > 180.0:
+                        # Average on the same side of the longitude wrap.
+                        mean_longitude = np.mean(longitudes % 360.0)
+                        lonlat[0] = (mean_longitude + 180.0) % 360.0 - 180.0
                     zone = get_utm_zone(lonlat[None, :])
                 elif (
                     isinstance(self.__utm_zone, str)
@@ -120,7 +138,11 @@ class WindFarm:
                 ):
                     idx = int(self.__utm_zone[len("from_turbine_") :])
                     lonlat = self.__turbines[idx].xy
-                    zone = get_utm_zone(lonlat[None, :])
+                    zone = (
+                        config.utm_zone
+                        if config.utm_zone_set
+                        else get_utm_zone(lonlat[None, :])
+                    )
                 elif isinstance(self.__utm_zone, str):
                     zone = (int(self.__utm_zone[:-1]), self.__utm_zone[-1])
                 elif len(self.__utm_zone) == 2:

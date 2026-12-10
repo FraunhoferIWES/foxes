@@ -2,9 +2,10 @@
 .. image:: ../../Logo_FOXES.svg
     :align: center
 
-.. versionadded:: 1.10.2
-    Plot a farm variable across states for selected turbines with
-    :py:class:`~foxes.models.outputs.state_turbine_plot.StateTurbinePlot`.
+.. versionchanged:: 1.10.3
+    Set horizontal and vertical sampling counts independently for grid rotors
+    and partial wakes. For example, select ``grid_n3_m5`` for three columns
+    and five rows. See :ref:`rotor-models` for setup.
 
 .. versionchanged:: 1.10.2
     Replace ``LevelRotor`` with ``VerticalLineRotor`` and use

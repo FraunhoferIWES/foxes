@@ -1356,3 +1356,24 @@ This major version introduces the concept of `Engines` which handle the chunking
     result selection omitted yaw misalignment.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2](https://github.com/FraunhoferIWES/foxes/compare/v1.10.1...v1.10.2)
+
+## v1.10.3
+
+- Rotor models:
+  - Grid rotors and grid partial wakes use the same points and weights for
+    independent horizontal (`n`) and vertical (`m`) counts. Select
+    `grid_n<n>_m<m>` or append `_raw` for uniform weights. Existing square-grid
+    keys such as `grid9` still work. In Python, omit `m` for a square grid and
+    pass `reduce` and `nint` by keyword if previously passed positionally.
+- Documentation:
+  - Add low-, medium-, and high-density rectangular grids to the rotor model
+    notebook, and explain rectangular grid selection in the Models guide.
+- Bug fixes:
+  - Fixed a crash in `Downwind` farm calculations with `PopulationStates`
+    when recalculating rotor inflow after a wake model has cached data.
+  - Geographic turbine layouts spanning UTM zones no longer reject an existing
+    projection when the inferred zone differs. Farm-centre inference no longer
+    picks a distant zone for layouts crossing the antimeridian. This requires
+    `utm` 0.8.1 or newer.
+
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3](https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3)

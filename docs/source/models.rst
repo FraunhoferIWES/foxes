@@ -43,9 +43,17 @@ diameter in the yawed rotor plane. Their model-book keys are ``vertical<N>``
 and ``horizontal<N>``, where ``N`` is the number of points. Each point is
 weighted by its disc-strip area; append ``_raw`` for uniform weights.
 
-Weighted grids keep their overlap weights and place outside cell centres at
-the centroid of the corresponding in-disc samples. To use your own geometry,
-register an :class:`~foxes.models.rotor_models.explicit.ExplicitRotor` in
+Select ``grid_n3_m5`` for three horizontal columns and five vertical rows
+in the rotor plane. When constructing a
+:class:`~foxes.models.rotor_models.grid.GridRotor`, omit ``m`` to set it to
+``n``. If you previously passed ``reduce`` or ``nint`` positionally, pass them
+by keyword now. For square grids, ``grid<n2>`` is a shortcut: ``grid9`` selects the
+same grid as ``grid_n3_m3``. Weighted grids drop cells with zero overlap
+and move outside cell centres to the centroid of their in-disc samples.
+Append ``_raw`` to keep every cell midpoint with uniform weights.
+
+To use your own geometry, register an
+:class:`~foxes.models.rotor_models.explicit.ExplicitRotor` in
 ``mbook.rotor_models``. Supply rotor-frame points in units of rotor radius and
 nonnegative weights that sum to one. Explicit ``calc_vars`` must include any
 ``REWS2`` or ``REWS3`` required by the selected turbine types.
@@ -303,7 +311,9 @@ can be found under the names
 * `gaussian`: Analytical Gaussian rotor-disc averaging,
 * `gaussian_lookup`: Gaussian lookup-table partial wakes model,
 * `axiwake<n>`: The axiwake model, with `n` representing the number of steps for the discretization of the integral over each downstream rotor,
-* `grid<n2>`: The grid model with `n2` representing the number of points in a regular square grid.
+* ``grid_n<n>_m<m>``: Use the same weighted quadrature as a grid rotor with
+  ``n`` horizontal and ``m`` vertical points before clipping. Append ``_raw``
+  for uniform weights, or use the weighted square-grid shortcut ``grid<n2>``.
 
 Partial wakes are selected when constructing the algorithm. Choices can be
 specified for the selected wake models:

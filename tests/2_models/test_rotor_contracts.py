@@ -498,6 +498,9 @@ def test_explicit_rotor_validates_quadrature(points, weights, field):
         (VerticalLineRotor, {"n": 0}, "n"),
         (HorizontalLineRotor, {"n": 0}, "n"),
         (GridRotor, {"n": 1.5}, "n"),
+        (GridRotor, {"n": 4, "m": 0}, "m"),
+        (GridRotor, {"n": 4, "m": True}, "m"),
+        (GridRotor, {"n": 4, "m": 1.5}, "m"),
         (GridRotor, {"n": 4, "nint": 0}, "nint"),
     ],
 )
@@ -520,8 +523,9 @@ def test_line_rotor_weights_match_disc_strip_areas(rotor_model):
     )
 
 
-def test_weighted_grid_uses_in_disc_centroid_for_outside_cell():
-    rotor = GridRotor(4, nint=16)
+@pytest.mark.parametrize("m", [None, 4])
+def test_weighted_grid_uses_in_disc_centroid_for_outside_cell(m):
+    rotor = GridRotor(4, m=m, nint=16)
     rotor.initialize(SimpleNamespace())
     points = rotor.design_points()[:, 1:]
     corner = -1 + (np.arange(16) + 0.5) / 32
@@ -531,6 +535,70 @@ def test_weighted_grid_uses_in_disc_centroid_for_outside_cell():
     np.testing.assert_allclose(points[0], expected)
     np.testing.assert_allclose(points[1], [-0.75, -0.25])
     assert np.all(np.linalg.norm(points, axis=1) <= 1.0)
+
+
+def test_raw_rectangular_grid_points_follow_horizontal_then_vertical_order():
+    rotor = GridRotor(2, 3, reduce=False)
+    rotor.initialize(SimpleNamespace())
+
+    expected = [[0, y, z] for y in (-0.5, 0.5) for z in (-2 / 3, 0, 2 / 3)]
+    np.testing.assert_allclose(rotor.design_points(), expected)
+    np.testing.assert_allclose(rotor.rotor_point_weights(), np.full(6, 1 / 6))
+
+
+def test_weighted_rectangular_grid_matches_cell_midpoint_quadrature():
+    n, m, nint = 6, 9, 16
+    rotor = GridRotor(n, m, nint=nint)
+    rotor.initialize(SimpleNamespace())
+
+    # Sample every cell, without culling cells by their distance to the disc.
+    y = (-1 + (np.arange(n * nint) + 0.5) * (2 / (n * nint))).reshape(n, nint)
+    z = (-1 + (np.arange(m * nint) + 0.5) * (2 / (m * nint))).reshape(m, nint)
+    hits = (y[:, :, None, None] ** 2 + z[None, None, :, :] ** 2) <= 1
+    counts = hits.sum(axis=(1, 3))
+    retained = counts > 0
+
+    # Keep inside centres and move outside centres to their in-disc centroid.
+    centres = np.stack(np.meshgrid(y.mean(axis=1), z.mean(axis=1), indexing="ij"), -1)
+    outside = (centres**2).sum(axis=-1) > 1
+    for i, j in zip(*np.nonzero(retained & outside)):
+        rows, cols = np.nonzero(hits[i, :, j, :])
+        centres[i, j] = y[i, rows].mean(), z[j, cols].mean()
+
+    np.testing.assert_allclose(
+        rotor.design_points()[:, 1:], centres[retained], atol=1e-15
+    )
+    np.testing.assert_allclose(
+        rotor.rotor_point_weights(), counts[retained] / counts.sum()
+    )
+
+
+@pytest.mark.parametrize("name", ["grid_n3_m5", "grid_n3_m5_raw"])
+def test_grid_partial_wakes_use_matching_rotor_points_and_weights(name):
+    book = foxes.ModelBook()
+    rotor = book.rotor_models[name]
+    partial = book.partial_wakes[name]
+    algo = SimpleNamespace(n_turbines=1)
+    rotor.initialize(algo)
+    partial.initialize(algo)
+
+    # Compare at the same yawed turbine pose.
+    mdata = MData()
+    fdata = FData(
+        {
+            FV.YAW: np.array([[30.0]]),
+            FV.D: np.array([[100.0]]),
+            FV.TXYH: np.array([[[350.0, 700.0, 100.0]]]),
+        },
+        {
+            FV.YAW: (FC.STATE, FC.TURBINE),
+            FV.D: (FC.STATE, FC.TURBINE),
+            FV.TXYH: (FC.STATE, FC.TURBINE, FC.XYH),
+        },
+    )
+    points, weights = partial.get_wake_points(algo, mdata, fdata)
+    np.testing.assert_array_equal(points, rotor.get_rotor_points(algo, mdata, fdata))
+    np.testing.assert_array_equal(weights, rotor.rotor_point_weights())
 
 
 @pytest.mark.parametrize(

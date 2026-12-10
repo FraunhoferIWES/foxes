@@ -115,6 +115,16 @@ def _populate_partial_wakes(book: ModelBook) -> None:
         n=lambda x: int(x),
         hints={"n": "(Number of evaluation points)"},
     )
+    for suffix, reduce in (("_raw", False), ("", True)):
+        book.partial_wakes.add_factory(
+            fm.partial_wakes.PartialGrid,
+            f"grid_n<n>_m<m>{suffix}",
+            kwargs=dict(reduce=reduce),
+            n=int,
+            m=int,
+            hints={"n": "(Horizontal point count)", "m": "(Vertical point count)"},
+            example_vars={"n": 3, "m": 5},
+        )
     book.partial_wakes.add_factory(
         fm.partial_wakes.PartialGrid,
         "grid<n2>",
