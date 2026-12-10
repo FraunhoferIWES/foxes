@@ -49,6 +49,14 @@ The ``turbine_models`` argument is a list of :ref:`Turbine models <turbine-model
 named in the ModelBook. The CSV and JSON readers can also read per-turbine model
 names from the file.
 
+For turbine positions in longitude and latitude, use ``input_is_lonlat=True``.
+All turbines are projected into the same UTM zone, including those on opposite
+sides of a zone boundary or the antimeridian. Use ``utm_zone="from_farm"`` to
+infer the zone from the farm centre if none is configured, or specify a common
+zone such as ``utm_zone="32U"``. An explicit zone must match any zone already
+configured. Supply projected inputs, such as layout boundaries and projected
+inflow data, in that same zone.
+
 .. _eurowindwakes-layout:
 
 EuroWindWakes layout

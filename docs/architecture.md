@@ -149,6 +149,14 @@ helpers do not become public merely because another module imports them.
 
 ## Runtime Contracts
 
+### Geographic Coordinates
+
+Geographic turbine layouts use one shared UTM projection for the calculation,
+even when turbines lie in different native zones. An existing configured zone
+takes precedence over farm-centre or turbine-based inference. Farm-centre
+inference accounts for the antimeridian. An explicitly selected zone must agree
+with the configured projection.
+
 ### Dimensions And Variables
 
 `foxes.constants` is the source of structural keys and dimension names; import
