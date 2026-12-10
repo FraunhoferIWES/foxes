@@ -1363,5 +1363,8 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Documentation:
   - Add low-, medium-, and high-density rectangular grids to the rotor model
     notebook.
+- Bug fixes:
+  - Fixed a crash in `Downwind` farm calculations with `PopulationStates`
+    when recalculating rotor inflow after a wake model has cached data.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3](https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3)

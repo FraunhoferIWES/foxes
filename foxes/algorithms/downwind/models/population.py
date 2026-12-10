@@ -152,22 +152,29 @@ class PopulationStates(States):
         tdata: TData | None = None,
         *extra_data: Any,
     ) -> None:
-        """
-        Load chunk data according to load mode.
+        """Load chunk data for the wrapped states.
 
-        This function adds data to mdata.
+        Skip loading in preload mode. Remap dimensioned model entries for the
+        wrapped states without forwarding undimensioned chunk-local caches.
 
         Parameters
         ----------
         algo
-            The calculation algorithm
+            The calculation algorithm.
         mdata
-            The model data
+            The model chunk to update.
         fdata
-            The farm data
+            The farm chunk, required outside preload mode.
         tdata
-            The target point data
+            The target chunk, required outside preload mode.
+        extra_data
+            Unused positional arguments.
 
+        Raises
+        ------
+        ValueError
+            If required farm or target data is missing, or an original state
+            axis is not the first dimension.
         """
         if self.load_mode == "preload":
             return
@@ -183,10 +190,10 @@ class PopulationStates(States):
             mdata_data = {FC.STATE: np.arange(i0, i1, dtype=config.dtype_int)}
         dims: dict[str, tuple[str, ...]] = {FC.STATE: (FC.STATE,)}
         for dname, ddata in mdata.items():
-            dms = mdata.dims[dname]
-            if dname == self.SMAP or dname == self.STATE0:
-                pass
-            elif dms[0] == self.STATE0:
+            dms = mdata.dims.get(dname)
+            if dms is None or dname in (self.SMAP, self.STATE0):
+                continue
+            if dms[:1] == (self.STATE0,):
                 mdata_data[dname] = ddata[smap]
                 dims[dname] = tuple([FC.STATE] + list(dms)[1:])
             elif self.STATE0 in dms:
@@ -248,29 +255,40 @@ class PopulationStates(States):
         *args: Any,
         **parameters: Any,
     ) -> dict[str, np.ndarray]:
-        """ "
-        The main model calculation.
+        """Calculate ambient variables for the population states in a chunk.
 
-        This function is executed on a single chunk of data,
-        all computations should be based on numpy arrays.
+        Remap original state arrays in population-major order. Entries without
+        dimension metadata remain in the caller's chunk and are not passed to
+        the wrapped states. Scalars with an explicit empty dimension tuple are
+        preserved.
 
         Parameters
         ----------
         algo
-            The calculation algorithm
+            The calculation algorithm.
         mdata
-            The model data
+            The model chunk containing the population state mapping.
         fdata
-            The farm data
+            The farm chunk for the expanded states.
         tdata
-            The point data
+            The target chunk for the expanded states.
+        args
+            Unused positional arguments.
+        parameters
+            Unused keyword arguments.
 
         Returns
         -------
         results
-            The resulting data, keys: output variable str.
-            Values with shape (n_states, n_points)
+            Ambient variables and weights keyed by variable name, with arrays
+            shaped ``(n_states, n_targets, n_tpoints)``.
 
+        Raises
+        ------
+        KeyError
+            If model, farm, or target data is missing.
+        ValueError
+            If an original state axis is not the first dimension.
         """
         if mdata is None or fdata is None or tdata is None:
             raise KeyError(
@@ -288,12 +306,10 @@ class PopulationStates(States):
             hdata = {}
             hdims = {}
             for dname, data in in_data.items():
-                if dname not in in_data.dims:
+                dms = in_data.dims.get(dname)
+                if dms is None or dname in (self.SMAP, self.STATE0):
                     continue
-                dms = in_data.dims[dname]
-                if dname == self.SMAP or dname == self.STATE0:
-                    pass
-                elif dms[0] == self.STATE0:
+                if dms[:1] == (self.STATE0,):
                     hdata[dname] = data[smap]
                     hdims[dname] = tuple([FC.STATE] + list(dms)[1:])
                 elif self.STATE0 in dms:

@@ -204,6 +204,8 @@ shape validation.
 	calculated point-result dimensions and mean weights are unchanged.
 - `LoadedData` separates `coords`, dimensioned `data_vars`, and non-array
 	`extra_data` during initialization.
+- `PopulationStates` remaps dimensioned entries for the wrapped states, keeping
+	explicit scalars and leaving undimensioned wake caches in the original chunk.
 - `Downwind.calc_farm()` defaults to an xarray farm dataset. A single output
 	with exactly one returned result is unwrapped; multiple outputs return a
 	result-name keyed mapping. `ret_dict=True` preserves that mapping for any
