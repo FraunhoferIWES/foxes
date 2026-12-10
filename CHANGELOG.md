@@ -1377,3 +1377,9 @@ This major version introduces the concept of `Engines` which handle the chunking
     `utm` 0.8.1 or newer.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3](https://github.com/FraunhoferIWES/foxes/compare/v1.10.2...v1.10.3)
+
+## v1.10.4
+
+
+
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4](https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4)
