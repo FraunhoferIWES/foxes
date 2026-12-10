@@ -5,9 +5,11 @@ name = "foxes"
 version = "1.10.3"
 authors = [
   {name = "Jonas Schulte"},
+  {name = "Lukas Vollmer"},
 ]
 maintainers = [
-  {name = "Jonas Schulte"}
+  {name = "Jonas Schulte"},
+  {name = "Lukas Vollmer"},
 ]
 description = "Farm Optimization and eXtended yield Evaluation Software"
 readme = "README.md"
