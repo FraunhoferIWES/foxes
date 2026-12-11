@@ -1380,6 +1380,9 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.4
 
+- Models:
+  - Added the default `IEA22MW` turbine type using the
+    `IEA-22MW-D284-H170.csv` power/ct curve.
 - Tests:
   - Expanded TurbOPark reference checks to both complete Orsted example farms,
     including mixed turbine types, spatial inflow and default rotor averaging.
