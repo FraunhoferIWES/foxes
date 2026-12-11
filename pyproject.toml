@@ -6,10 +6,12 @@ version = "1.10.4"
 authors = [
   {name = "Jonas Schulte"},
   {name = "Lukas Vollmer"},
+  {name = "Balthazar Sengers"},
 ]
 maintainers = [
   {name = "Jonas Schulte"},
   {name = "Lukas Vollmer"},
+  {name = "Balthazar Sengers"},
 ]
 description = "Farm Optimization and eXtended yield Evaluation Software"
 readme = "README.md"
