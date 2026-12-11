@@ -1380,6 +1380,8 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.4
 
-
+- Tests:
+  - Expanded TurbOPark reference checks to both complete Orsted example farms,
+    including mixed turbine types, spatial inflow and default rotor averaging.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4](https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4)
