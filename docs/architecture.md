@@ -245,6 +245,13 @@ resource before initialization. Interpolation policy is unchanged; the larger
 support remains subject to normal loading and engine chunking. See
 [ADR-0044](adr/0044-explicit-farm-cropping.md).
 
+In `fly` and `lazy` modes, dataset-backed states reuse prepared input fields
+for the same state selection within a worker chunk. The states model owns
+these inputs, separately from the point samples stored for wake calculations.
+Hub and rotor sampling still evaluate their own coordinates and retain their
+existing order relative to pre-rotor turbine models. `preload` already makes
+the prepared fields available before worker execution.
+
 `SectorManagement` rules identify turbines by their original farm index or
 name. Chunk-local evaluation maps those identities through `FV.ORDER` and
 honors the controller's state-turbine selection, including iterative passes.

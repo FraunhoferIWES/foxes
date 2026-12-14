@@ -2,13 +2,125 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pandas as pd
 import pytest
+import xarray as xr
 
+import foxes
+import foxes.constants as FC
+import foxes.input.states.dataset_states as dataset_states_module
 import foxes.input.states.newa_states as newa_states_module
+import foxes.variables as FV
 from foxes.core import MData
 from foxes.input.states import NEWAStates
 from foxes.input.states.dataset_states import DatasetStates
-import foxes.variables as FV
+from foxes.utils import from_lonlat
+
+
+@pytest.fixture
+def newa_farm_input(tmp_path, monkeypatch):
+    """Write heterogeneous hub inflow with reversing turbine order."""
+    monkeypatch.setattr(foxes.config, "_Config__utmn", 32)
+    monkeypatch.setattr(foxes.config, "_Config__utml", "U")
+    dims = ("time", "height", "south_north", "west_east")
+    shape = (4, 3, 2, 2)
+    data = xr.Dataset(
+        {
+            "WS": (
+                dims,
+                np.full(shape, 8.0) + np.arange(4)[:, None, None, None] + [0.0, 4.0],
+            ),
+            "WD": (
+                dims,
+                np.broadcast_to(
+                    np.array([270.0, 90.0, 90.0, 270.0])[:, None, None, None], shape
+                ),
+            ),
+            "XLAT": (dims[2:], [[53.0, 53.0], [53.01, 53.01]]),
+            "XLON": (dims[2:], [[8.0, 8.02], [8.0, 8.02]]),
+        },
+        coords={
+            "time": pd.date_range("2025-01-01", periods=4, freq="h"),
+            "height": [20.0, 90.0, 180.0],
+        },
+    )
+    path = tmp_path / "newa.nc"
+    data.to_netcdf(path, engine=foxes.config.nc_engine)
+
+    xy = from_lonlat(np.array([[8.005, 53.005], [8.015, 53.005]]))
+    farm = foxes.WindFarm()
+    for point in xy:
+        farm.add_turbine(foxes.Turbine(point, turbine_models=["NREL5MW"]), verbosity=0)
+    return farm, path, xy
+
+
+def _newa_farm_results(
+    farm, path, rotor="centre", rpoints=None, load_mode="fly", mbook=None
+):
+    states = NEWAStates(
+        path,
+        output_vars=[FV.WS, FV.WD],
+        fixed_vars={FV.TI: 0.08, FV.RHO: 1.225},
+        bounds_extra_space=None,
+        load_mode=load_mode,
+    )
+    algo = foxes.algorithms.Downwind(
+        farm,
+        states,
+        rotor_model=rotor,
+        wake_models=["Bastankhah2014_linear_k004"],
+        mbook=mbook,
+        verbosity=0,
+    )
+    params = {} if rpoints is None else {algo.rotor_model.name: {"rpoints": rpoints}}
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        return algo.calc_farm(outputs="farm_results_all", calc_parameters=params)
+
+
+@pytest.mark.parametrize(
+    "rotor, yawed", [("centre", False), ("grid9", False), ("grid9", True)]
+)
+def test_newa_reuses_wind_input_with_reversing_order(
+    newa_farm_input, monkeypatch, rotor, yawed
+):
+    farm, path, _ = newa_farm_input
+    mbook = foxes.ModelBook()
+    if yawed:
+        aligned = _newa_farm_results(farm, path, rotor=rotor, load_mode="preload")
+        set_yaw = foxes.models.turbine_models.SetFarmVars()
+        set_yaw.add_var(FV.YAW, aligned[FV.AMB_WD].to_numpy() + 30.0)
+        mbook.turbine_models["set_yaw"] = set_yaw
+        for turbine in farm.turbines:
+            turbine.insert_model(0, "set_yaw")
+    reference = _newa_farm_results(
+        farm, path, rotor=rotor, load_mode="preload", mbook=mbook
+    )
+    read_nc_file = Mock(wraps=dataset_states_module._read_nc_file)
+    monkeypatch.setattr(dataset_states_module, "_read_nc_file", read_nc_file)
+    result = _newa_farm_results(farm, path, rotor=rotor, mbook=mbook)
+
+    reads = [
+        call
+        for call in read_nc_file.call_args_list
+        if call.kwargs["mode"] == "load" and call.kwargs["vars"] is not None
+    ]
+    assert len(reads) == 2
+    np.testing.assert_array_equal(result[FV.ORDER], [[0, 1], [1, 0], [1, 0], [0, 1]])
+    assert np.all(result[FV.AMB_REWS].diff(FC.TURBINE) > 1)
+    if yawed:
+        np.testing.assert_allclose(result[FV.YAW], aligned[FV.AMB_WD] + 30.0)
+        assert np.all(result[FV.AMB_REWS] < aligned[FV.AMB_REWS])
+    xr.testing.assert_allclose(result, reference)
+
+
+def test_newa_centre_rotor_resamples_explicit_points(newa_farm_input):
+    farm, path, xy = newa_farm_input
+    reference = _newa_farm_results(farm, path)
+    points = np.broadcast_to([*xy[1], 90.0], (2, 2, 1, 3))
+    result = _newa_farm_results(farm, path, rpoints=points)
+
+    np.testing.assert_allclose(result[FV.AMB_REWS][:, 0], reference[FV.AMB_REWS][:, 1])
+    np.testing.assert_allclose(result[FV.AMB_REWS][:, 1], reference[FV.AMB_REWS][:, 1])
 
 
 def _interpolation_data():

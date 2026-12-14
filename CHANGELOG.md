@@ -1380,6 +1380,8 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.4
 
-
+- Performance:
+  - Dataset-backed states in `fly` and `lazy` modes reuse prepared input
+    fields across hub and rotor sampling within a worker chunk.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4](https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4)
