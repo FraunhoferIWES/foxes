@@ -5,6 +5,7 @@ import sys
 
 import matplotlib.pyplot as plt
 from matplotlib.colors import same_color
+from matplotlib.dates import date2num
 import numpy as np
 import pandas as pd
 import pytest
@@ -329,20 +330,7 @@ def test_dynamic_example_animation_retains_wake_deflection(monkeypatch, example)
     assert np.isfinite(frames[-1]).all()
 
 
-@pytest.mark.parametrize(
-    "example, options, expected_turbines",
-    [
-        (
-            "sequential",
-            ["--start-state", "0", "--n_turbines", "4", "--dynamic_yaw"],
-            [1],
-        ),
-        ("sequential_yawcontroller", ["-b0"], [0, 1]),
-    ],
-)
-def test_sequential_examples_plot_accumulated_rews(
-    monkeypatch, example, options, expected_turbines
-):
+def test_sequential_example_plots_accumulated_rews(monkeypatch):
     """Plot accumulated iterator data independently of the reporting fields."""
     traces = []
     plotted = []
@@ -360,15 +348,63 @@ def test_sequential_examples_plot_accumulated_rews(
 
     monkeypatch.setattr(foxes.algorithms.Sequential, "__next__", collect)
     monkeypatch.setattr(foxes.models.outputs.StateTurbinePlot, "_show_figures", capture)
-    module = RUNNER._load(EXAMPLES / example / "run.py")
+    module = RUNNER._load(EXAMPLES / "sequential" / "run.py")
+    options = ["--start-state", "0", "--n_turbines", "4", "--dynamic_yaw"]
     module.main(["-e", "numpy", "-S", "4", "-R", "farm_results_P", "-v0", *options])
     expected = np.concatenate(traces, axis=0)
-    assert [line.get_label() for line in plotted] == [
-        f"Turbine {i}" for i in expected_turbines
-    ]
-    for line, turbine in zip(plotted, expected_turbines, strict=True):
-        np.testing.assert_array_equal(line.get_xdata(), np.arange(4))
-        np.testing.assert_allclose(line.get_ydata(), expected[:, turbine])
+    (line,) = plotted
+    assert line.get_label() == "Turbine 1"
+    np.testing.assert_array_equal(line.get_xdata(), np.arange(4))
+    np.testing.assert_allclose(line.get_ydata(), expected[:, 1])
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        ["-R", "farm_results_P"],
+        ["-R", "farm_results_P", "state_turbine_plot", "-o", "farm_results_P"],
+    ],
+    ids=["default-plot", "plot-as-result"],
+)
+def test_sequential_yawcontroller_compares_wind_and_yaw_on_timestamps(
+    monkeypatch, selection
+):
+    """Compare the plot with the angles from the real iterator."""
+    steps = []
+    plots = []
+    iteration = foxes.algorithms.Sequential.__next__
+
+    def collect(self):
+        result = iteration(self)
+        steps.append(result[[FV.WD, FV.YAW]].copy(deep=True))
+        return result
+
+    monkeypatch.setattr(foxes.algorithms.Sequential, "__next__", collect)
+    monkeypatch.setattr(plt, "show", lambda: plots.append(plt.gcf().axes[0]))
+    module = RUNNER._load(EXAMPLES / "sequential_yawcontroller" / "run.py")
+    module.main(["-e", "numpy", "-S", "4", "-v0", "-ym", "6", "-yr", "0.2", *selection])
+
+    (ax,) = plots
+    assert ax.get_xlabel() == "Time step"
+    assert ax.get_ylabel() == "Degrees"
+    assert ax.get_title() == "max_yawm = 6.0 deg, max_yaw_rate = 0.2 deg/s"
+    times = date2num(np.concatenate([step["state"].to_numpy() for step in steps]))
+    assert len(ax.lines) == len(ax.collections) == 2
+    for turbine, (line, markers) in enumerate(
+        zip(ax.lines, ax.collections, strict=True)
+    ):
+        wd = np.concatenate([step[FV.WD].isel(turbine=turbine) for step in steps])
+        yaw = np.concatenate([step[FV.YAW].isel(turbine=turbine) for step in steps])
+        assert line.get_label() == f"WD turbine {turbine}"
+        assert markers.get_label() == f"YAW turbine {turbine}"
+        np.testing.assert_allclose(
+            line.get_xdata(orig=False), times, atol=1e-10, rtol=0
+        )
+        np.testing.assert_allclose(line.get_ydata(), wd)
+        np.testing.assert_allclose(
+            markers.get_offsets()[:, 0], times, atol=1e-10, rtol=0
+        )
+        np.testing.assert_allclose(markers.get_offsets()[:, 1], yaw)
 
 
 @pytest.mark.parametrize(
@@ -415,12 +451,13 @@ def test_icon_dream_normal_inputs(tmp_path, monkeypatch, capsys, missing):
     RUNNER.main(["--nofig"])
 
     lines = capsys.readouterr().out.splitlines()
+    assert "[1] Example quickstart: python run.py" in lines
     assert "Next ran" in lines
     if missing is None:
         assert "ICON ran" in lines
         assert lines[-1] == "Examples OK: 2 run once each."
     else:
-        assert lines[0] == f"Skipping example icon_dream: missing {missing}"
+        assert lines[0] == f"[0] Skipping example icon_dream: missing {missing}"
         assert "ICON ran" not in lines
         assert lines[-1] == "Examples OK: 1 run once each. 1 skipped."
 
@@ -435,7 +472,7 @@ def test_timeseries_slurm_is_skipped_before_loading(monkeypatch, capsys):
     RUNNER.main(["--include", "timeseries_slurm", "--nofig"])
 
     assert capsys.readouterr().out.splitlines() == [
-        "Skipping example timeseries_slurm: "
+        "[0] Skipping example timeseries_slurm: "
         "Slurm jobs require a configured cluster; run run.py directly",
         "Examples OK: 0 run once each. 1 skipped.",
     ]
@@ -448,7 +485,7 @@ def test_windio_normal_mode_skips_missing_loader(monkeypatch, capsys):
     RUNNER.main(["--include", "windio", "--nofig"])
 
     assert capsys.readouterr().out.splitlines() == [
-        "Skipping example windio: missing optional dependency windIO",
+        "[0] Skipping example windio: missing optional dependency windIO",
         "Examples OK: 0 run once each. 1 skipped.",
     ]
 

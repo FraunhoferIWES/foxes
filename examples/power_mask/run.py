@@ -143,7 +143,7 @@ def main(argv=None):
                 foxes.Turbine([0, 0], name=name, turbine_models=curve_models),
                 verbosity=max(args.verbosity - 1, 0),
             )
-        scan = foxes.algorithms.Downwind(
+        algo_scan = foxes.algorithms.Downwind(
             scan_farm,
             foxes.input.states.ScanStates(
                 scans={FV.WS: np.arange(0, 30.1, 0.1)},
@@ -154,7 +154,7 @@ def main(argv=None):
             verbosity=max(args.verbosity - 1, 0),
         )
         with engine:
-            axs = scan.calc_farm(
+            axs = algo_scan.calc_farm(
                 outputs=TurbineTypeCurves(
                     plot_pars={
                         "titles": {
@@ -189,7 +189,7 @@ def main(argv=None):
         verbosity=max(args.verbosity - 1, 0),
     )
 
-    algo = foxes.algorithms.Downwind(
+    algo_farm = foxes.algorithms.Downwind(
         farm,
         states,
         rotor_model=args.rotor,
@@ -273,7 +273,7 @@ def main(argv=None):
 
     with engine:
         # Keep result keys even when only one model is selected.
-        results = algo.calc_farm(outputs=args.results, ret_dict=True)
+        results = algo_farm.calc_farm(outputs=args.results, ret_dict=True)
         if args.verbosity > 1:
             for key, data in results.items():
                 print(f"\n{key}:\n{data}")
@@ -281,7 +281,7 @@ def main(argv=None):
         # Independent output calls allow different point grids.
         output_results = {}
         for name in args.outputs:
-            data = algo.calc_outputs(
+            data = algo_farm.calc_outputs(
                 outputs=name, farm_results=results.get("farm_results"), ret_dict=True
             )
             if args.verbosity > 1:
@@ -304,7 +304,7 @@ def main(argv=None):
             nofig=args.nofig,
         )
         # Keep result keys even when only one model is selected.
-        results = algo.calc_farm(outputs=args.results, ret_dict=True)
+        results = algo_farm.calc_farm(outputs=args.results, ret_dict=True)
         if args.verbosity > 1:
             for key, data in results.items():
                 print(f"\n{key}:\n{data}")
@@ -312,7 +312,7 @@ def main(argv=None):
         # Independent output calls allow different point grids.
         output_results = {}
         for name in args.outputs:
-            data = algo.calc_outputs(
+            data = algo_farm.calc_outputs(
                 outputs=name, farm_results=results.get("farm_results"), ret_dict=True
             )
             if args.verbosity > 1:

@@ -159,7 +159,7 @@ def main(argv=None) -> None:
                 output_vars=[FV.WS, FV.WD, FV.TI, FV.RHO],
                 var2col={FV.WS: "ws", FV.WD: "wd", FV.TI: "ti", FV.RHO: "rho"},
             )
-            algo = foxes.algorithms.Downwind(
+            algo_comparison = foxes.algorithms.Downwind(
                 farm,
                 states,
                 wake_models=["Bastankhah2014_linear_k004"],
@@ -170,7 +170,7 @@ def main(argv=None) -> None:
                 verbosity=max(args.verbosity - 1, 0),
             )
             # Keep result keys even when only one model is selected.
-            results = algo.calc_farm(outputs=args.results, ret_dict=True)
+            results = algo_comparison.calc_farm(outputs=args.results, ret_dict=True)
             if args.verbosity > 1:
                 for key, data in results.items():
                     print(f"\n{key}:\n{data}")
@@ -178,7 +178,7 @@ def main(argv=None) -> None:
             # Independent output calls allow different point grids.
             output_results = {}
             for name in args.outputs:
-                data = algo.calc_outputs(
+                data = algo_comparison.calc_outputs(
                     outputs=name,
                     farm_results=results.get("farm_results"),
                     ret_dict=True,
@@ -232,7 +232,7 @@ def main(argv=None) -> None:
                     var2col={FV.WS: "ws", FV.WD: "wd", FV.TI: "ti"},
                     fixed_vars={FV.RHO: 1.225},
                 )
-                algo = foxes.algorithms.Downwind(
+                algo_benchmark = foxes.algorithms.Downwind(
                     farm,
                     states,
                     wake_models=["Bastankhah2014_linear_k004"],
@@ -244,7 +244,7 @@ def main(argv=None) -> None:
                 )
                 start = time.perf_counter()
                 # Keep result keys even when only one model is selected.
-                results = algo.calc_farm(outputs=args.results, ret_dict=True)
+                results = algo_benchmark.calc_farm(outputs=args.results, ret_dict=True)
                 if args.verbosity > 1:
                     for key, data in results.items():
                         print(f"\n{key}:\n{data}")
@@ -252,7 +252,7 @@ def main(argv=None) -> None:
                 # Independent output calls allow different point grids.
                 output_results = {}
                 for name in args.outputs:
-                    data = algo.calc_outputs(
+                    data = algo_benchmark.calc_outputs(
                         outputs=name,
                         farm_results=results.get("farm_results"),
                         ret_dict=True,

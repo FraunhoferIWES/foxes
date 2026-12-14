@@ -67,6 +67,8 @@ installation. Outputs can share filenames, so configure distinct names in the
 script when keeping results from several outputs or comparison cases.
 The ``sequential`` and ``sequential_yawcontroller`` examples support farm-result
 outputs and their animation models, rather than arbitrary point outputs.
+By default, ``sequential_yawcontroller`` compares wind direction and turbine
+yaw against the input timestamps for both turbines.
 
 YAML and WindIO cases configure outputs in their parameter files instead of
 using these script selectors; see :doc:`Input parameter files <parameter_files>`.
@@ -81,6 +83,10 @@ figure-less selection:
 
     uv run python examples/run_all.py --dry
     uv run python examples/run_all.py --quick --nofig --include quickstart
+
+Run and skip messages start with a zero-based index, such as ``[7]``. To
+restart from that example, rerun with ``-s 7`` (or ``--step 7``) and the same
+``--include`` and ``--exclude`` filters.
 
 ``--quick`` uses small local inputs and local engines; ``--nofig`` independently
 disables image outputs. In normal mode, the runner reports and skips

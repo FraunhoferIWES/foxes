@@ -306,7 +306,7 @@ def main(argv=None):
         verbosity=max(args.verbosity - 1, 0),
     )
 
-    algo = foxes.algorithms.Sequential(
+    algo_sequential = foxes.algorithms.Sequential(
         farm,
         states,
         rotor_model=args.rotor,
@@ -329,12 +329,12 @@ def main(argv=None):
 
     # run all states sequentially:
     with engine:
-        for r in algo:
+        for r in algo_sequential:
             if args.verbosity > 1:
-                print(algo.index)
+                print(algo_sequential.index)
 
     # Reuse the accumulated iterator data for collector and farm-only outputs.
-    processor = foxes.algorithms.Downwind(
+    algo_outputs = foxes.algorithms.Downwind(
         farm,
         states,
         wake_models=[],
@@ -347,8 +347,10 @@ def main(argv=None):
             for name in args.results
             if not isinstance(mbook.outputs[name], foxes.models.outputs.FlowAnimation)
         ]
-        results = processor.calc_outputs(
-            outputs=result_models, farm_results=algo.farm_results, ret_dict=True
+        results = algo_outputs.calc_outputs(
+            outputs=result_models,
+            farm_results=algo_sequential.farm_results,
+            ret_dict=True,
         )
         if args.verbosity > 1:
             for key, data in results.items():
@@ -357,10 +359,10 @@ def main(argv=None):
             output = mbook.outputs[name]
             if isinstance(output, foxes.models.outputs.FlowAnimation):
                 continue
-            output_results = processor.calc_outputs(
+            output_results = algo_outputs.calc_outputs(
                 outputs=name,
                 farm_results=(
-                    algo.farm_results
+                    algo_sequential.farm_results
                     if isinstance(output, foxes.models.outputs.StateTurbinePlot)
                     and not args.nofig
                     else results.get("farm_results")

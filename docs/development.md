@@ -809,9 +809,10 @@ They use `ret_dict=True` to print actual result keys without dataset-specific
 reports or dataframe conversions. `-r` retains its rotor meaning; reference
 points use `--ref_xy`. Sequential keeps its iterator/plugin path and processes
 accumulated farm data through the output-only API.
-Use `--exclude` for
-unavailable integrations in normal mode, and `--step` only to resume manual
-runs. See [ADR-0023](adr/0023-in-process-example-runs.md).
+Use `--exclude` for unavailable integrations in normal mode. To resume a
+manual run, pass the zero-based index printed in the run or skip message to
+`-s/--step` and keep the same include/exclude filters. See
+[ADR-0023](adr/0023-in-process-example-runs.md).
 
 ## Documentation
 
