@@ -638,9 +638,6 @@ def evaluate_lookup_dataset(
     r_min, r_max = float(r_axis[0]), float(r_axis[-1])
     s_min, s_max = float(s_axis[0]), float(s_axis[-1])
 
-    r_orig = r_q.copy()
-    sigma_high = s_q > s_max
-
     if bounds_policy == "raise":
         r_bad = (r_q < r_min) | (r_q > r_max)
         if np.any(r_bad):
@@ -663,10 +660,40 @@ def evaluate_lookup_dataset(
                 f"nearest table point=(r_over_sigma={r_near_v}, sigma_over_d={s_near_v}), "
                 f"nearest_weight={w_near}"
             )
-    if bounds_policy == "clip":
-        r_q = np.clip(r_q, r_min, r_max)
-    s_q = np.clip(s_q, s_min, s_max)
+    high = s_q > s_max
+    if not np.any(high):
+        return _interpolate_lookup(
+            ds, r_axis, s_axis, r_q, s_q, bounds_policy, fill_value
+        )
 
+    out = np.empty(r_q.shape, dtype=float)
+    out[high] = np.exp(-0.5 * r_q[high] ** 2)
+    table_queries = ~high
+    if np.any(table_queries):
+        out[table_queries] = _interpolate_lookup(
+            ds,
+            r_axis,
+            s_axis,
+            r_q[table_queries],
+            s_q[table_queries],
+            bounds_policy,
+            fill_value,
+        )
+    return out
+
+
+def _interpolate_lookup(
+    ds: xr.Dataset,
+    r_axis: np.ndarray,
+    s_axis: np.ndarray,
+    r_q: np.ndarray,
+    s_q: np.ndarray,
+    bounds_policy: Literal["clip", "nan", "raise"],
+    fill_value: float | None,
+) -> np.ndarray:
+    if bounds_policy == "clip":
+        r_q = np.clip(r_q, r_axis[0], r_axis[-1])
+    s_q = np.clip(s_q, s_axis[0], s_axis[-1])
     interp = RegularGridInterpolator(
         (r_axis, s_axis),
         np.asarray(ds[DATA_WEIGHT].to_numpy(), dtype=float),
@@ -676,10 +703,7 @@ def evaluate_lookup_dataset(
     )
 
     pts = np.column_stack([r_q.ravel(), s_q.ravel()])
-    out = interp(pts).reshape(r_q.shape)
-    if np.any(sigma_high):
-        out[sigma_high] = np.exp(-0.5 * r_orig[sigma_high] ** 2)
-    return out
+    return interp(pts).reshape(r_q.shape)
 
 
 def evaluate_lookup_geometry(
@@ -753,19 +777,16 @@ def evaluate_lookup_geometry(
     if not np.any(active):
         return out
 
-    valid = active & valid_geo
-    if not np.any(valid):
-        return out
-
-    r_over_sigma = np.abs(r_arr[valid]) / s_arr[valid]
-    sigma_over_d = s_arr[valid] / d_arr[valid]
+    widths = s_arr[active]
+    r_over_sigma = np.abs(r_arr[active]) / widths
+    sigma_over_d = widths / d_arr[active]
 
     oob = None
     if bounds_policy == "clip" and clip_check_min_weight is not None:
         r_axis = np.asarray(ds.coords[AXIS_R_OVER_SIGMA].to_numpy(), dtype=float)
         oob = (r_over_sigma < float(r_axis[0])) | (r_over_sigma > float(r_axis[-1]))
 
-    out[valid] = evaluate_lookup_dataset(
+    weights = evaluate_lookup_dataset(
         ds,
         r_over_sigma=r_over_sigma,
         sigma_over_d=sigma_over_d,
@@ -778,7 +799,7 @@ def evaluate_lookup_geometry(
         and oob is not None
         and np.any(oob)
     ):
-        oob_w = out[valid][oob]
+        oob_w = weights[oob]
         high = oob_w > clip_check_min_weight
         if np.any(high):
             idx = np.flatnonzero(oob)[np.flatnonzero(high)[0]]
@@ -786,12 +807,11 @@ def evaluate_lookup_geometry(
                 "Clipped out-of-bounds lookup query has significant weight: "
                 f"r_over_sigma={float(r_over_sigma[idx])}, "
                 f"sigma_over_d={float(sigma_over_d[idx])}, "
-                f"clipped_weight={float(out[valid][idx])}, "
+                f"clipped_weight={float(weights[idx])}, "
                 f"min_weight={float(clip_check_min_weight)}"
             )
 
     if min_weight > 0.0:
-        low = out < min_weight
-        if np.any(low):
-            out[low] = masked_value
+        weights[weights < min_weight] = masked_value
+    out[active] = weights
     return out

@@ -1,7 +1,9 @@
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Generator
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import copy
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, cast
 
@@ -40,22 +42,17 @@ def _is_pattern(path: Any) -> bool:
     return _PATTERN_CHARS.search(str(path)) is not None
 
 
-def _read_nc_file(
+@contextmanager
+def _open_nc_file(
     fpath: Path,
     coords: list[str],
-    vars: list[str] | None,
     nc_engine: str | None,
-    sel: dict[str, object] | None,
-    isel: dict[str, object] | None,
-    mode: str,
     drop_vars: list[str] | None = None,
     sort: bool | list[str] | None = False,
-    check_input_nans: bool = True,
     preprocess: Callable[[xr.Dataset], xr.Dataset] | None = None,
-) -> xr.Dataset | np.ndarray | None:
-    """Helper function for nc file reading"""
+) -> Generator[xr.Dataset, None, None]:
+    """Keep the original file and backend lock open while reading its view."""
     open_lock = xarray_utils._NETCDF4_LOCK if nc_engine == "netcdf4" else nullcontext()
-    result: xr.Dataset | np.ndarray | None
     with open_lock:
         with xr.open_dataset(fpath, drop_variables=drop_vars, engine=nc_engine) as data:
             # Ensure deterministic ascending coordinate order for all dimensions.
@@ -82,48 +79,62 @@ def _read_nc_file(
                         f"Missing coordinate '{c}' in file {fpath}, got: {list(data.sizes.keys())}"
                     )
 
-            if preprocess is not None:
-                data = preprocess(data)
+            yield preprocess(data) if preprocess is not None else data
 
-            if mode == "minimal":
-                c = coords[0]
-                try:
-                    if isel is not None and c in isel:
-                        data = data.isel(indexers={c: isel[c]})
-                    if sel is not None and c in sel:
-                        data = data.sel(indexers={c: sel[c]})
-                    result = data[c].to_numpy()
-                except KeyError:
-                    result = None
 
-            else:
-                if vars is not None:
-                    data = data[vars]
-                data.attrs = {}
+def _select_nc_data(
+    data: xr.Dataset, sel: dict[str, object] | None, isel: dict[str, object] | None
+) -> xr.Dataset | None:
+    data.attrs = {}
+    try:
+        if isel:
+            data = data.isel(
+                indexers={c: s for c, s in isel.items() if c in data.sizes}
+            )
+        if sel:
+            data = data.sel(indexers={c: s for c, s in sel.items() if c in data.sizes})
+    except KeyError:
+        return None
+    return data if min(data.sizes.values()) > 0 else None
 
-                try:
-                    if isel is not None and len(isel):
-                        isel = {c: s for c, s in isel.items() if c in data.sizes}
-                        data = data.isel(indexers=isel)
-                    if sel is not None and len(sel):
-                        sel = {c: s for c, s in sel.items() if c in data.sizes}
-                        data = data.sel(indexers=sel)
-                except KeyError:
-                    return None
 
-                if min(data.sizes.values()) == 0:
-                    result = None
-                elif mode == "load":
-                    result = data.load()
-                elif mode == "lazy":
-                    result = data
-                else:
-                    raise NotImplementedError(
-                        f"Mode '{mode}' not implemented, choices: minimal, lazy, load"
-                    )
+def _read_nc_file(
+    fpath: Path,
+    coords: list[str],
+    vars: list[str] | None,
+    nc_engine: str | None,
+    sel: dict[str, object] | None,
+    isel: dict[str, object] | None,
+    mode: str,
+    drop_vars: list[str] | None = None,
+    sort: bool | list[str] | None = False,
+    check_input_nans: bool = True,
+    preprocess: Callable[[xr.Dataset], xr.Dataset] | None = None,
+) -> xr.Dataset | np.ndarray | None:
+    """Read coordinates or selected fields from a NetCDF input file."""
+    with _open_nc_file(fpath, coords, nc_engine, drop_vars, sort, preprocess) as data:
+        if mode == "minimal":
+            c = coords[0]
+            try:
+                if isel is not None and c in isel:
+                    data = data.isel(indexers={c: isel[c]})
+                if sel is not None and c in sel:
+                    data = data.sel(indexers={c: sel[c]})
+                return data[c].to_numpy()
+            except KeyError:
+                return None
 
-    if result is not None and mode != "minimal" and check_input_nans:
-        assert isinstance(result, xr.Dataset)
+        result = _select_nc_data(data if vars is None else data[vars], sel, isel)
+        if result is None:
+            return None
+        if mode == "load":
+            result.load()
+        elif mode != "lazy":
+            raise NotImplementedError(
+                f"Mode '{mode}' not implemented, choices: minimal, lazy, load"
+            )
+
+    if check_input_nans:
         for v_raw in result.data_vars:
             v = str(v_raw)
             data_array = cast(xr.DataArray, result[v])
@@ -281,7 +292,8 @@ class DatasetStates(States):
         self._N: int | None = None
         self._inds: np.ndarray | None = None
         self._cmap: dict[str, str] = {}
-        self._files_maxi: dict[Path, int] = {}
+        self._fly_files: list[Path] = []
+        self._fly_file_ends: list[int] = []
         self._input_sizes: list[int] = []
         self.__data_source = data_source
 
@@ -699,53 +711,48 @@ class DatasetStates(States):
             coords = list(self._cmap.values())
             vars = {v: self.var2ncvar.get(v, v) for v in self.variables}
 
-            # pre-process first file:
-            data_first = None
-            file_i = 0
-            while data_first is None and file_i < len(files):
-                fpath = files[file_i]
-                data_first = _read_nc_file(
-                    fpath,
-                    coords=coords,
-                    vars=None,
-                    nc_engine=config.nc_engine,
-                    isel=self.isel,
-                    sel=self.sel,
-                    mode="load",
-                    drop_vars=None,
-                    sort=self.sort,
-                    check_input_nans=False,
-                    preprocess=None,
+            def _configure_first_file(fpath: Path, data: xr.Dataset) -> None:
+                if verbosity > 0:
+                    print(f"States '{self.name}': Preprocessing file", fpath.name)
+                self._vars = _update_vars(data, vars)
+                self.drop_vars = [
+                    v
+                    for v in data.data_vars
+                    if v not in coords + list(vars.values())
+                    and v not in self.force_keep_vars
+                ]
+                if len(self.drop_vars) > 0 and verbosity > 0:
+                    print(
+                        f"States '{self.name}': Keeping variables  {list(vars.values())}"
+                    )
+                    print(f"States '{self.name}': Dropping variables {self.drop_vars}")
+                if self.preprocess_nc is not None:
+                    data = self.preprocess_nc(data)
+                self.preproc_first(
+                    algo,
+                    data=data,
+                    bounds_extra_space=bounds_extra_space,
+                    height_bounds=height_bounds,
+                    loaded_data=loaded_data,
+                    verbosity=verbosity,
                 )
-                file_i += 1
-            assert data_first is not None, (
-                f"States '{self.name}': No valid data sources found."
-            )
-            assert isinstance(data_first, xr.Dataset)
-            if verbosity > 0:
-                print(f"States '{self.name}': Preprocessing file", fpath.name)
-            vars = _update_vars(data_first, vars)
-            self._vars = vars
-            self.drop_vars = [
-                v
-                for v in data_first.data_vars
-                if v not in coords + list(vars.values())
-                and v not in self.force_keep_vars
-            ]
-            if len(self.drop_vars) > 0 and verbosity > 0:
-                print(f"States '{self.name}': Keeping variables  {list(vars.values())}")
-                print(f"States '{self.name}': Dropping variables {self.drop_vars}")
-            if self.preprocess_nc is not None:
-                data_first = self.preprocess_nc(data_first)
-            self.preproc_first(
-                algo,
-                data=data_first,
-                bounds_extra_space=bounds_extra_space,
-                height_bounds=height_bounds,
-                loaded_data=loaded_data,
-                verbosity=verbosity,
-            )
-            del data_first
+
+            for fpath in files:
+                with _open_nc_file(
+                    fpath, coords, config.nc_engine, sort=self.sort
+                ) as ds:
+                    first = _select_nc_data(ds, self.sel, self.isel)
+                    if first is None:
+                        continue
+                    if self.load_mode == "fly" and self.preprocess_nc is None:
+                        _configure_first_file(fpath, first)
+                        break
+                    first.load()
+                _configure_first_file(fpath, first)
+                break
+            else:
+                raise ValueError(f"States '{self.name}': No valid data sources found.")
+            del ds, first
 
             # read files:
             if verbosity > 0:
@@ -822,8 +829,10 @@ class DatasetStates(States):
 
             elif self.load_mode == "fly":
                 file_inds = [cast(np.ndarray, inds) for inds in data]
-                self._files_maxi = {f: len(inds) for f, inds in zip(files, file_inds)}
-                self._input_sizes = list(self._files_maxi.values())
+                file_sizes = {f: len(inds) for f, inds in zip(files, file_inds)}
+                self._fly_files = list(file_sizes)
+                self._input_sizes = list(file_sizes.values())
+                self._fly_file_ends = list(accumulate(self._input_sizes))
                 self._inds = np.concatenate(file_inds, axis=0)
                 self._N = len(self._inds)
 
@@ -1063,13 +1072,13 @@ class DatasetStates(States):
         chunk_data: list[xr.Dataset] = []
         i1 = i0 + len(labels)
         label_i0 = 0
-        j0 = 0
-        for fpath, n in self._files_maxi.items():
-            if i0 < j0 or i0 == i1:
-                break
-            j1 = j0 + n
-            if i0 < j1:
-                n_file_states = min(i1, j1) - i0
+        first_file = bisect_right(self._fly_file_ends, i0)
+        if i0 >= 0:
+            for file_i in range(first_file, len(self._fly_files)):
+                if i0 == i1:
+                    break
+                fpath = self._fly_files[file_i]
+                n_file_states = min(i1, self._fly_file_ends[file_i]) - i0
                 sel = {} if self.sel is None else self.sel.copy()
                 sel[states_coord] = labels[label_i0 : label_i0 + n_file_states]
                 d = _read_nc_file(
@@ -1092,7 +1101,6 @@ class DatasetStates(States):
                 chunk_data.append(d)
                 i0 += n_file_states
                 label_i0 += n_file_states
-            j0 = j1
 
         assert i0 == i1 and label_i0 == len(labels) and chunk_data, (
             f"States '{self.name}': Missing states for load_mode '{self.load_mode}': (i0, i1) = {(i0, i1)}"

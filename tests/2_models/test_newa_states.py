@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+from scipy.interpolate import griddata
 
 import foxes
 import foxes.constants as FC
@@ -262,6 +263,57 @@ def test_newa_interpolates_spatial_data_without_state_labels():
     )
 
     np.testing.assert_allclose(result, [[0.5]])
+
+
+@pytest.mark.parametrize("rescale", [True, False])
+def test_newa_reuses_only_matching_full_grid_geometry(monkeypatch, rescale):
+    states = NEWAStates(
+        "unused.nc",
+        output_vars=[FV.WS],
+        check_input_nans=False,
+        interp_pars={"rescale": rescale, "fill_value": -99.0},
+    )
+    expect_reuse = newa_states_module._can_reuse_triangulation()
+    triangulate = Mock(wraps=newa_states_module.Delaunay)
+    monkeypatch.setattr(newa_states_module, "Delaunay", triangulate)
+    mdata = MData()
+    points = np.array([[0.0, 0.0], [300.0, 0.0], [0.0, 1.0], [280.0, 1.0]])
+    values = np.arange(8.0).reshape(4, 2, 1)
+
+    def check(data, query):
+        query = np.asarray(query)
+        actual = states.interpolate_data(
+            mdata,
+            [FV.X, FV.Y],
+            data,
+            query,
+            [FV.WS],
+            gpts=points,
+        )
+        expected = np.stack(
+            [
+                griddata(
+                    points[valid],
+                    field[valid],
+                    query,
+                    rescale=rescale,
+                    fill_value=-99.0,
+                )
+                for field in data[:, :, 0].T
+                for valid in [np.isfinite(field)]
+            ],
+            axis=1,
+        )[..., None]
+        np.testing.assert_array_equal(actual, expected)
+
+    check(values, [[110.0, 0.4]])
+    changed = values + 3.0
+    changed[1, 0] = np.nan
+    check(changed, [[120.0, 0.7], [500.0, 0.7]])
+    assert triangulate.call_count == int(expect_reuse)
+    points[-1, 0] -= 20.0
+    check(values, [[140.0, 0.6]])
+    assert triangulate.call_count == 2 * int(expect_reuse)
 
 
 def test_newa_reports_spatial_interpolation_error_without_state_labels():

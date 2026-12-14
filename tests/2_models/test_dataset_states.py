@@ -166,6 +166,48 @@ def test_dataset_chunk_inputs_follow_state_selection(tmp_path, monkeypatch, load
             algo.finalize()
 
 
+def test_fly_initializes_without_loading_fields_and_reads_across_files(
+    tmp_path, monkeypatch
+):
+    source = _field_dataset()
+    for i, block in enumerate((slice(0, 1), slice(1, 3), slice(3, None))):
+        source.isel(time=block).to_netcdf(tmp_path / f"field{i}.nc")
+    algo = _field_algorithm(
+        tmp_path / "field*.nc",
+        [1250.0, 1250.0],
+        load_mode="fly",
+        sel={"time": slice(11, 13)},
+    )
+    load = xr.Dataset.load
+    field_reads = []
+
+    def record_load(ds, **kwargs):
+        if "ws" in ds:
+            field_reads.append(ds.time.to_numpy().tolist())
+        return load(ds, **kwargs)
+
+    monkeypatch.setattr(xr.Dataset, "load", record_load)
+    with foxes.Engine.new("numpy", verbosity=0):
+        algo.initialize()
+        try:
+            assert not field_reads
+            np.testing.assert_array_equal(algo.states.index(), [11, 12, 13])
+            reader = algo.states._read_chunk_dataset
+            result = reader(0, np.array([12, 11, 13]))
+            expected = source.ws.sel(time=[12, 11, 13]).sel(
+                x=slice(1000, 2000), y=slice(1000, 2000), height=slice(50, 150)
+            )
+            xr.testing.assert_identical(result.ws, expected)
+            assert field_reads == [[12, 11], [13]]
+            xr.testing.assert_identical(
+                reader(2, np.array([13])).ws, expected.isel(time=[2])
+            )
+            with pytest.raises(ValueError, match="Failed to read data"):
+                reader(2, np.array([11]))
+        finally:
+            algo.finalize()
+
+
 @pytest.mark.parametrize("engine_type", ["numpy", "process"])
 @pytest.mark.parametrize("source_kind", ["dataset", "preload", "fly"])
 def test_dataset_field_disables_automatic_farm_cropping(

@@ -1385,20 +1385,18 @@ This major version introduces the concept of `Engines` which handle the chunking
     fixed variable. Other WRF input fields remain subject to normal validation.
   - Dataset-backed states in `fly` and `lazy` modes reuse prepared input
     fields across hub and rotor sampling within a worker chunk.
-- Models:
+- Data:
   - Added the default `IEA22MW` turbine type using the
     `IEA-22MW-D284-H170.csv` power/ct curve.
-- Tests:
-  - Expanded TurbOPark reference checks to both complete Orsted example farms,
-    including mixed turbine types, spatial inflow and default rotor averaging.
 - Examples:
   - The timeseries example compares Downwind and Iterative with the same
     unsmoothed thrust curve.
   - Standardized algorithm variable names across the Python examples.
   - The aggregate example runner prints zero-based restart indices for
     `-s/--step` in run and skip messages.
-- Documentation:
-  - Clarified the source comments for when Downwind recomputes incoming wakes.
+- Tests:
+  - Expanded TurbOPark reference checks to both complete Orsted example farms,
+    including mixed turbine types, spatial inflow and default rotor averaging.
 - Bug fixes:
   - Downwind combines incoming wakes from all active models before using a
     turbine as a wake source. Iterative retains one wake-model buffer at a
@@ -1409,6 +1407,14 @@ This major version introduces the concept of `Engines` which handle the chunking
     turbine yaw against timestamps instead of rotor-effective wind speed
     against state index.
 - Performance:
+  - Gaussian rotor lookups skip table queries for widths already covered by
+    the analytical large-sigma limit.
+  - NEWA reuses the full-grid linear interpolation triangulation within a
+    worker chunk on supporting SciPy versions, without reusing interpolated
+    wind values.
+  - Dataset readers in `fly` mode seek directly to each chunk's first file
+    and no longer load all first-file fields just to set up spatial support
+    when no custom NetCDF preprocessor is configured.
   - Eager farm and point engines refill a bounded chunk queue as workers finish,
     while merging results in state and target order.
   - `RotorWD` projects wake coordinates directly, reducing temporary memory

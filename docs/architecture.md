@@ -252,6 +252,15 @@ Hub and rotor sampling still evaluate their own coordinates and retain their
 existing order relative to pre-rotor turbine models. `preload` already makes
 the prepared fields available before worker execution.
 
+For file-backed `fly` inputs without a custom NetCDF preprocessor, first-file
+setup reads only the metadata and arrays needed to establish spatial support,
+without loading all wind fields. Chunk reads locate their first file using
+cumulative state counts, then select the requested labels in each file.
+When SciPy supports reusing a supplied triangulation, NEWA retains at most
+one full-grid linear triangulation per worker chunk. It reevaluates new
+queries with the current field values; columns with missing support points
+still use their own valid-point geometry.
+
 `SectorManagement` rules identify turbines by their original farm index or
 name. Chunk-local evaluation maps those identities through `FV.ORDER` and
 honors the controller's state-turbine selection, including iterative passes.

@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
 import xarray as xr
+from scipy.interpolate import RegularGridInterpolator
 
 from foxes.config import config
+from foxes.utils import gaussian_pwakes_utils
 from foxes.utils.gaussian_pwakes_utils import (
     AXIS_R_OVER_SIGMA,
     AXIS_SIGMA_OVER_D,
@@ -248,6 +250,36 @@ def test_evaluate_lookup_dataset_clip_uses_high_sigma_asymptote():
     assert np.isfinite(out[0])
     assert out[1] == pytest.approx(np.exp(-0.5 * 0.2**2))
     assert out[2] == pytest.approx(np.exp(-0.5 * 2.0**2))
+
+
+def test_evaluate_lookup_dataset_skips_analytic_queries_in_broadcast_batch(monkeypatch):
+    ds = generate_lookup_dataset(sigma_resolution=2.0, n_rho=64)
+    r_axis = ds[AXIS_R_OVER_SIGMA].values
+    s_axis = ds[AXIS_SIGMA_OVER_D].values
+    radial = np.array([[0.2], [-0.5], [r_axis[-1] + 1]])
+    sigma = [0.0, s_axis[-1] * 2, s_axis[-1]]
+    reference = RegularGridInterpolator(
+        (r_axis, s_axis), ds[DATA_WEIGHT].values, bounds_error=False, fill_value=None
+    )
+    calls = []
+
+    def record(*args, **kwargs):
+        interp = RegularGridInterpolator(*args, **kwargs)
+
+        def evaluate(points):
+            calls.append(len(points))
+            return interp(points)
+
+        return evaluate
+
+    monkeypatch.setattr(gaussian_pwakes_utils, "RegularGridInterpolator", record)
+    actual = evaluate_lookup_dataset(
+        ds, radial, sigma, bounds_policy="nan", fill_value=None
+    )
+    expected = reference((radial, np.clip(sigma, s_axis[0], s_axis[-1])))
+    expected[:, 1] = np.exp(-0.5 * radial[:, 0] ** 2)
+    np.testing.assert_array_equal(actual, expected)
+    assert calls == [6]
 
 
 def test_evaluate_lookup_geometry_masks_non_waked_and_guards_invalid():

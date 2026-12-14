@@ -2,10 +2,11 @@ import numpy as np
 from typing import Any, cast
 import matplotlib.pyplot as plt
 import xarray as xr
+from functools import cache
 from pathlib import Path
 
 from foxes.core import Algorithm, LoadedData, MData
-from scipy.interpolate import griddata
+from scipy.interpolate import LinearNDInterpolator, griddata
 from scipy.spatial import Delaunay
 
 from foxes.utils.utm_utils import from_lonlat
@@ -17,6 +18,31 @@ import foxes.constants as FC
 
 from .dataset_states import DatasetStates
 from ._point_plot_utils import farm_plot_pars, line_plot_pars
+
+
+@cache
+def _can_reuse_triangulation() -> bool:
+    """Some supported SciPy versions rebuild even a supplied triangulation."""
+    tri = Delaunay([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    return LinearNDInterpolator(tri, np.zeros(3)).tri is tri
+
+
+class _LinearGrid:
+    """Full-grid triangulation and the coordinate transform used by SciPy."""
+
+    def __init__(self, points: np.ndarray, rescale: bool):
+        self.points = np.array(points, dtype=np.float64, order="C", copy=True)
+        self.rescale = rescale
+        if rescale:
+            self.offset = self.points.mean(axis=0)
+            self.scale = np.ptp(self.points, axis=0)
+            self.scale[self.scale <= 0.0] = 1.0
+        self.triangulation = Delaunay(self.normalize(self.points))
+
+    def normalize(self, points: np.ndarray) -> np.ndarray:
+        if self.rescale:
+            return (np.asarray(points, dtype=np.float64) - self.offset) / self.scale
+        return points
 
 
 class NEWAStates(DatasetStates):
@@ -510,6 +536,39 @@ class NEWAStates(DatasetStates):
         # reshape:
         return (gpts.reshape((n_gpts, n_dms)),)
 
+    def _interpolate_full_grid(
+        self,
+        mdata: MData,
+        points: np.ndarray,
+        values: np.ndarray,
+        query: np.ndarray,
+        ipars: dict[str, Any],
+    ) -> np.ndarray:
+        """Reuse only the full linear support, never field values or queries."""
+        if (
+            points.shape[1] < 2
+            or ipars["method"] != "linear"
+            or ipars.keys() != {"method", "rescale", "fill_value"}
+            or not _can_reuse_triangulation()
+        ):
+            return griddata(points, values, query, **ipars)
+
+        key = self.var("linear_grid")
+        rescale = bool(ipars["rescale"])
+        grid = mdata.extra_data.get(key)
+        if (
+            not isinstance(grid, _LinearGrid)
+            or grid.rescale != rescale
+            or not np.array_equal(grid.points, points)
+        ):
+            mdata.extra_data.pop(key, None)
+            grid = _LinearGrid(points, rescale)
+            mdata.extra_data[key] = grid
+        interpolate = LinearNDInterpolator(
+            grid.triangulation, values, fill_value=ipars["fill_value"]
+        )
+        return interpolate(grid.normalize(query))
+
     def interpolate_data(
         self,
         mdata: MData,
@@ -704,10 +763,10 @@ class NEWAStates(DatasetStates):
                     results[missing] = nearest[missing]
             return results
 
-        input_nans = np.isnan(d)
-        if self.check_input_nans or not np.any(input_nans):
-            results = griddata(gpts_array, d, pts, **ipars)
-            if use_nearest_fallback and not np.any(input_nans):
+        input_has_nans = np.isnan(d).any()
+        if self.check_input_nans or not input_has_nans:
+            results = self._interpolate_full_grid(mdata, gpts_array, d, pts, ipars)
+            if use_nearest_fallback and not input_has_nans:
                 results = _fill_missing_inside_support(results, gpts_array, d)
         else:
             flat_data = d.reshape((n_gpts, -1))
@@ -725,14 +784,20 @@ class NEWAStates(DatasetStates):
                 if not np.any(valid):
                     continue
 
-                group_results = griddata(
-                    gpts_array[valid], flat_data[valid][:, fields], pts, **ipars
-                ).reshape((pts.shape[0], np.sum(fields)))
+                if np.all(valid):
+                    source_points = gpts_array
+                    source_data = flat_data[:, fields]
+                    group_results = self._interpolate_full_grid(
+                        mdata, source_points, source_data, pts, ipars
+                    )
+                else:
+                    source_points = gpts_array[valid]
+                    source_data = flat_data[valid][:, fields]
+                    group_results = griddata(source_points, source_data, pts, **ipars)
+                group_results = group_results.reshape((pts.shape[0], np.sum(fields)))
                 if use_nearest_fallback:
                     group_results = _fill_missing_inside_support(
-                        group_results,
-                        gpts_array[valid],
-                        flat_data[valid][:, fields],
+                        group_results, source_points, source_data
                     )
                 flat_results[:, fields] = group_results
 
