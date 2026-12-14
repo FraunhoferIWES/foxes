@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 from abc import abstractmethod
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, wait
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +27,7 @@ class _PoolCalculation(_Calculation):
     """Pool resources retained until common lifecycle cleanup."""
 
     futures: dict[tuple[int, int], Any] = field(default_factory=dict)
+    pending: set[Any] = field(default_factory=set)
     shared_memory: list[Any] = field(default_factory=list)
     shared_handle: Any = None
     progress: CalculationProgress | None = None
@@ -40,6 +43,8 @@ class PoolEngine(Engine):
 
     Configure the worker pool, shared inputs and chunk-store ownership.
     """
+
+    _rolling_queue = False
 
     def __init__(
         self,
@@ -182,6 +187,7 @@ class PoolEngine(Engine):
             if failed:
                 self._drain_failed_tasks(calculation.futures)
         finally:
+            calculation.pending.clear()
             try:
                 self.release_shared_memory(
                     calculation.shared_memory, calculation.shared_handle
@@ -191,6 +197,44 @@ class PoolEngine(Engine):
                     calculation.progress.close(
                         error=failed or sys.exc_info()[0] is not None
                     )
+
+    def _submit_chunk(self, f: Any, *args: Any, **kwargs: Any) -> Any:
+        return self.submit(f, *args, **kwargs)
+
+    def _wait_for_completed(self, futures: set[Any]) -> set[Any]:
+        """Block until at least one of the supplied chunk futures is complete."""
+        return wait(futures, return_when=FIRST_COMPLETED).done
+
+    def _advance_rolling_queue(
+        self,
+        calculation: _PoolCalculation,
+        algo: Algorithm,
+        output: Output | None,
+        on_chunk: Callable[[], None],
+        *,
+        flush: bool = False,
+    ) -> None:
+        futures, pending = calculation.futures, calculation.pending
+        while futures:
+            key = next(iter(futures))
+            first = futures[key]
+            if first in pending:
+                # When the window is full, only its head can free buffer space.
+                if flush or len(futures) >= 3 * self.n_workers:
+                    pending.difference_update(self._wait_for_completed({first}))
+                elif len(pending) >= 2 * self.n_workers:
+                    pending.difference_update(self._wait_for_completed(pending))
+                    if first in pending:
+                        return
+                else:
+                    return
+
+            del futures[key]
+            payload = self.await_result(first)
+            del first
+            self._collect_chunk_result(calculation, algo, output, key, payload)
+            on_chunk()
+            del payload
 
     def _run_calculation(
         self,
@@ -280,7 +324,7 @@ class PoolEngine(Engine):
             self.verbosity,
         )
 
-        # Submit bounded batches in state/target order.
+        # Submit in state/target order regardless of completion order.
         i0_states = 0
         for chunki_states in range(n_chunks_states):
             i1_states = i0_states + chunk_sizes_states[chunki_states]
@@ -323,7 +367,7 @@ class PoolEngine(Engine):
                             mdata_chunk, calculation.shared_handle
                         )
 
-                futures[key] = self.submit(
+                futures[key] = self._submit_chunk(
                     runner.run,
                     algo,
                     model,
@@ -339,7 +383,12 @@ class PoolEngine(Engine):
                     **calc_pars,
                 )
                 del data, mdata_chunk, fdata_chunk, tdata_chunk
-                if (
+                if self._rolling_queue:
+                    calculation.pending.add(futures[key])
+                    self._advance_rolling_queue(
+                        calculation, algo, output, progress.update
+                    )
+                elif (
                     self.future_is_done(futures[key])
                     or len(futures) >= self.n_workers * 3
                 ):
@@ -350,7 +399,11 @@ class PoolEngine(Engine):
             i0_states = i1_states
 
         # Leave result finalization and resource cleanup to the base lifecycle.
-        if futures:
+        if self._rolling_queue:
+            self._advance_rolling_queue(
+                calculation, algo, output, progress.update, flush=True
+            )
+        elif futures:
             self._collect_results(calculation, algo, output, futures, progress.update)
         progress.finalizing()
         return calculation.collected_results

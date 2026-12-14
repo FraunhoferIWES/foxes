@@ -8,6 +8,8 @@ from .threads import ThreadsEngine, ThreadsEngineRunner
 class NumpyEngine(ThreadsEngine):
     """Execute NumPy chunks synchronously in the calling process."""
 
+    _rolling_queue = False
+
     def _create_pool(self) -> None:
         """Synchronous execution needs no worker resources."""
 

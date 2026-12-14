@@ -2,7 +2,7 @@
 
 import io
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Barrier, Event
 from types import SimpleNamespace
 
@@ -183,6 +183,69 @@ def test_ordered_collection_updates_progress_before_later_tasks_finish():
     assert calculation.chunk_results["probe"] == {(0, 0): 1, (1, 0): 2}
 
 
+@pytest.mark.parametrize("fail_head", [False, True])
+def test_rolling_queue_refills_before_head_and_bounds_unmerged_chunks(
+    monkeypatch, fail_head
+):
+    algo = _algorithm()
+    with foxes.Engine.new("single", verbosity=0):
+        farm = algo.calc_farm(outputs="farm_results_all")
+
+    engine = foxes.Engine.new(
+        "threads", n_procs=3, chunk_size_states=1, chunk_size_points=1, verbosity=0
+    )
+    points = np.array([[800.0, 0.0, 90.0], [1000.0, 0.0, 90.0]])
+    keys = [(s, t) for s in range(4) for t in range(2)]
+    submitted, merged, awaited = {}, [], []
+    head = Future()
+    original_wait = engine._wait_for_completed
+    original_collect = engine._collect_chunk_result
+
+    def payload(key):
+        return None, {"queue-test": {"last": key}}
+
+    def submit(*args, chunk_key, **kwargs):
+        future = head if chunk_key == keys[0] else Future()
+        if future is not head:
+            future.set_result(payload(chunk_key))
+        submitted[chunk_key] = future
+        assert len(submitted) - len(merged) <= 6
+        return future
+
+    def wait(futures):
+        if futures == {head} and not head.done():
+            assert list(submitted) == keys[:6] and not merged
+            if fail_head:
+                head.set_exception(ValueError("synthetic head failure"))
+            else:
+                head.set_result(payload(keys[0]))
+        return original_wait(futures)
+
+    def await_result(future):
+        assert future.done(), "Waiting on the head before refilling the queue"
+        awaited.append(future)
+        return future.result()
+
+    def collect(calculation, algo, output, key, result):
+        original_collect(calculation, algo, output, key, result)
+        merged.append(calculation.new_chunk_store["queue-test"]["last"])
+
+    monkeypatch.setattr(engine, "submit", submit)
+    monkeypatch.setattr(engine, "_wait_for_completed", wait)
+    monkeypatch.setattr(engine, "await_result", await_result)
+    monkeypatch.setattr(engine, "_collect_chunk_result", collect)
+    with engine:
+        if fail_head:
+            with pytest.raises(ValueError, match="synthetic head failure"):
+                algo.calc_points(farm, points, outputs=None)
+            assert not merged
+            assert list(submitted) == keys[:6]
+        else:
+            algo.calc_points(farm, points, outputs=None)
+            assert merged == keys
+    assert awaited == list(submitted.values())
+
+
 @pytest.mark.parametrize(
     "backend",
     [
@@ -233,8 +296,8 @@ def test_farm_and_point_output_backend_parity(backend):
     with foxes.Engine.new(
         backend,
         n_procs=3,
-        chunk_size_states=2,
-        chunk_size_points=2,
+        chunk_size_states=1,
+        chunk_size_points=1,
         verbosity=0,
         **options,
     ):

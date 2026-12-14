@@ -75,6 +75,8 @@ class RayEngine(PoolEngine):
     The ray engine for foxes calculations.
     """
 
+    _rolling_queue = True
+
     def __init__(
         self,
         *args: Any,
@@ -244,6 +246,10 @@ class RayEngine(PoolEngine):
         ray_mod = _get_ray()
         ready, __ = ray_mod.wait([future], timeout=0)
         return len(ready) > 0
+
+    def _wait_for_completed(self, futures: set[Any]) -> set[Any]:
+        ready, _ = _get_ray().wait(list(futures), fetch_local=False)
+        return set(ready)
 
     def await_result(self, future: Any) -> Any:
         """

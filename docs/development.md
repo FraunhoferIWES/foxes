@@ -86,10 +86,12 @@ Farm and point progress headers report worker counts for parallel engines.
 NumPy and single-chunk engines report a loop over chunks instead: chunks run
 synchronously in the calling process without a worker pool.
 Synchronous loops update progress after every chunk and before executing the
-next. Eager parallel backends update as ordered results are collected, without
-waiting for the entire pending batch. Lazy Dask progress remains batch-based
-so graph scheduling retains concurrency. Redirected logs still use bounded
-percentage snapshots; interactive bars may throttle redraws.
+next. Eager parallel backends refill a rolling queue when workers complete
+chunks, but update progress only as results are merged in submission order.
+The straggler regression holds the first chunk until the queue reaches its
+bound and verifies ordered collection and failure cleanup. Lazy Dask progress
+remains batch-based so graph scheduling retains concurrency. Redirected logs
+still use bounded percentage snapshots; interactive bars may throttle redraws.
 
 Run engine, algorithm and farm-output checks together:
 

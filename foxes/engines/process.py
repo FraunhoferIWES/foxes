@@ -257,6 +257,8 @@ class ProcessEngine(PoolEngine):
     The processes engine for foxes calculations.
     """
 
+    _rolling_queue = True
+
     def new_runner(self) -> ProcessEngineRunner:
         """
         Creates a new EngineRunner for running calculations in this engine

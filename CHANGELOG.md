@@ -1403,6 +1403,8 @@ This major version introduces the concept of `Engines` which handle the chunking
   - The `Niayifar` model-book preset uses Betz induction to match the
     reference Gaussian velocity deficit.
 - Performance:
+  - Eager farm and point engines refill a bounded chunk queue as workers finish,
+    while merging results in state and target order.
   - Farm and point calculations check the maximum wake length in bounded
     blocks and avoid copying wake buffers when all candidate targets are in range.
   - Farm calculations use hub distances to skip exact cutoff checks for

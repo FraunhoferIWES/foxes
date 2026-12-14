@@ -269,6 +269,8 @@ class DaskEngine(ProcessEngine):
     The dask engine for delayed foxes calculations.
     """
 
+    _rolling_queue = False
+
     def __init__(
         self,
         *args: Any,
@@ -725,6 +727,12 @@ class LocalClusterEngine(ProcessEngine):
         assert client is not None
         # Output writers are side effects and must never be scheduler-deduplicated.
         return client.submit(f, *args, pure=False, **kwargs)
+
+    def _wait_for_completed(self, futures: set[Any]) -> set[Any]:
+        client = self._client
+        assert client is not None
+        with client.as_current():
+            return _get_distributed().wait(futures, return_when="FIRST_COMPLETED").done
 
     def future_is_done(self, future: Any) -> bool:
         """

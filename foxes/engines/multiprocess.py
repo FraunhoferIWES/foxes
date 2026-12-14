@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 from typing import Any
 
 from foxes.utils import import_module
@@ -12,6 +13,8 @@ class MultiprocessEngine(PoolEngine):
     """
     The multiprocessing engine for foxes calculations.
     """
+
+    _rolling_queue = True
 
     def new_runner(self) -> ProcessEngineRunner:
         """
@@ -51,6 +54,18 @@ class MultiprocessEngine(PoolEngine):
         """
         return self._pool.apply_async(f, args=args, kwds=kwargs)
 
+    def _submit_chunk(self, f: Any, *args: Any, **kwargs: Any) -> Future[Any]:
+        # AsyncResult has no wait-any API; adapt only calculation handles.
+        future: Future[Any] = Future()
+        self._pool.apply_async(
+            f,
+            args=args,
+            kwds=kwargs,
+            callback=future.set_result,
+            error_callback=future.set_exception,
+        )
+        return future
+
     def future_is_done(self, future: Any) -> bool:
         """
         Checks if a future is done
@@ -83,7 +98,7 @@ class MultiprocessEngine(PoolEngine):
             The calculation result
 
         """
-        return future.get()
+        return future.result() if isinstance(future, Future) else future.get()
 
     def _shutdown_pool(self) -> None:
         """Shuts down the pool"""

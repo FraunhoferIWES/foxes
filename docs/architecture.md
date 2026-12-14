@@ -353,11 +353,15 @@ finalization. Backends implement the abstract `_create_calculation()`,
 cache updates, output mappings, chunk counts and backend resources; no run state
 is retained on the engine. `PoolEngine` handles dispatch and worker cleanup, while
 `DefaultEngine` delegates those hooks without nesting the output lifecycle.
-`Engine._collect_results()` consumes `iter_results()` in submission order,
-merges worker payloads and cache updates, and invokes output updates. Eager
-backends yield each result without waiting for the whole batch; synchronous
-results are collected before the next chunk executes. Lazy Dask graphs remain
-scheduled together and yield results after their bounded batch completes.
+Engines merge worker payloads and cache updates and invoke output updates in
+state/target submission order. Eager pools refill on any completion rather
+than draining each batch. Per calculation they cap work not yet observed
+complete at twice the worker count and all unmerged chunks, including
+completed results, at three times the worker count. When the window is full,
+dispatch waits for its oldest chunk to preserve order and bound buffering.
+Synchronous results are collected before the next chunk executes. Lazy Dask
+graphs remain scheduled together and yield results after their bounded batch
+completes. See [ADR-0056](adr/0056-rolling-engine-queue.md).
 Backend progress callbacks run only after each chunk's updates succeed.
 The output's initial result mapping is passed through backend delegation and
 updated in place during collection, then used for parent-side finalization.
@@ -1184,10 +1188,12 @@ subprocess.
 	including mocked checks. See
 	[ADR-0020](adr/0020-output-display-control.md) and
 	[ADR-0021](adr/0021-noninteractive-animation-and-tests.md).
-- Engine output execution uses ordered batches and parent-owned adaptive progress;
-	point collection and iterative callers use the same output lifecycle. Corporate
-	design remains confirmed for progress displays. See
-	[ADR-0011](adr/0011-engine-output-execution-and-progress.md).
+- Engine output execution uses ordered collection and parent-owned adaptive
+	progress; point collection and iterative callers use the same output
+	lifecycle. Eager calculation chunks use a rolling queue; output writers and
+	lazy Dask retain ordered batches. Corporate design remains confirmed for
+	progress displays. See [ADR-0011](adr/0011-engine-output-execution-and-progress.md)
+	and [ADR-0056](adr/0056-rolling-engine-queue.md).
 - Flow animation is an optional output with shared grid loading, bounded point
 	evaluation, target-data reuse and finalization-only file creation. See
 	[ADR-0012](adr/0012-chunk-animation-output.md).

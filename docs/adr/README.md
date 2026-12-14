@@ -66,6 +66,7 @@ all of them.
 | [0053](0053-explicit-rotor-quadrature.md) | Accepted | Use in-disc grid samples and expose explicit rotor quadrature. |
 | [0054](0054-eww-release-selection.md) | Accepted | Resolve EuroWindWakes releases on Zenodo and cache them in separate version directories. |
 | [0055](0055-rectangular-rotor-grids.md) | Accepted | Share rectangular quadrature between grid rotors and grid partial wakes while retaining square-grid shortcuts. |
+| [0056](0056-rolling-engine-queue.md) | Accepted | Refill eager calculation queues on completion while bounding unmerged chunks and preserving ordered delivery. |
 
 ## When To Add An ADR
 

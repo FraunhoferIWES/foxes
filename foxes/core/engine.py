@@ -1061,29 +1061,39 @@ class Engine(ABC):
         # Consume each ordered result without waiting for the rest of the batch.
         keys = list(futures)
         batch = self.iter_results(list(futures.values()))
-        for key, (results, caches) in zip(keys, batch):
+        for key, payload in zip(keys, batch):
             del futures[key]
-            if results is not None:
-                for name, result in results.items():
-                    if name not in calculation.chunk_results:
-                        calculation.chunk_results[name] = Dict({key: result})
-                    elif key not in calculation.chunk_results[name]:
-                        calculation.chunk_results[name][key] = result
-                    else:
-                        calculation.chunk_results[name][key].update(result)
-            for cache_key, entry in caches.items():
-                calculation.new_chunk_store.setdefault(cache_key, {}).update(entry)
-
-            # Outputs consume their pending keys before progress records success.
-            if output is not None:
-                output.collect_results(
-                    algo,
-                    n_chunks_states=calculation.n_chunks_states,
-                    n_chunks_targets=calculation.n_chunks_targets,
-                    new_chunk_results=calculation.chunk_results,
-                    collected_results=calculation.collected_results,
-                )
+            self._collect_chunk_result(calculation, algo, output, key, payload)
             on_chunk()
+
+    def _collect_chunk_result(
+        self,
+        calculation: _Calculation,
+        algo: Algorithm,
+        output: Output | None,
+        key: tuple[int, int],
+        payload: tuple[dict[str, Any] | None, dict[Any, Any]],
+    ) -> None:
+        results, caches = payload
+        if results is not None:
+            for name, result in results.items():
+                if name not in calculation.chunk_results:
+                    calculation.chunk_results[name] = Dict({key: result})
+                elif key not in calculation.chunk_results[name]:
+                    calculation.chunk_results[name][key] = result
+                else:
+                    calculation.chunk_results[name][key].update(result)
+        for cache_key, entry in caches.items():
+            calculation.new_chunk_store.setdefault(cache_key, {}).update(entry)
+
+        if output is not None:
+            output.collect_results(
+                algo,
+                n_chunks_states=calculation.n_chunks_states,
+                n_chunks_targets=calculation.n_chunks_targets,
+                new_chunk_results=calculation.chunk_results,
+                collected_results=calculation.collected_results,
+            )
 
     def _prepare_calculation_inputs(
         self,
