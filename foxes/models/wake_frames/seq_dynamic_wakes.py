@@ -19,6 +19,20 @@ if TYPE_CHECKING:
     from foxes.core.model import LoadedData, Model
 
 
+_TRACE_DISTANCE_BLOCK_SIZE = 1 << 20
+
+
+def _nearest_trace_indices(points: np.ndarray, traces: np.ndarray) -> np.ndarray:
+    """Find exact nearest trace indices with at most one block of distances."""
+    point_step = max(1, _TRACE_DISTANCE_BLOCK_SIZE // len(traces))
+    nearest = np.empty(len(points), dtype=np.intp)
+    # Keep each row intact so argmin still selects the first trace on a tie.
+    for start in range(0, len(points), point_step):
+        block = slice(start, start + point_step)
+        nearest[block] = cdist(points[block], traces).argmin(axis=1)
+    return nearest
+
+
 class SeqDynamicWakes(FarmOrder):
     """
     Dynamic wakes for the sequential algorithm.
@@ -261,9 +275,7 @@ class SeqDynamicWakes(FarmOrder):
             del hpdata, res, svrs, wd
 
         # find nearest wake point:
-        dists = cdist(points[0], traces_p[:N, downwind_index])
-        tri = np.argmin(dists, axis=1)
-        del dists
+        tri = _nearest_trace_indices(points[0], traces_p[:N, downwind_index])
 
         # project:
         wcoos: np.ndarray = np.full(

@@ -1,4 +1,20 @@
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
+from scipy.spatial.distance import cdist
+
+import foxes.constants as FC
+import foxes.variables as FV
+from foxes.config import config
+from foxes.core import FData, MData, TData
+from foxes.models.wake_deflections.jimenez import JimenezDeflection
+from foxes.models.wake_deflections.no_deflection import NoDeflection
+from foxes.models.wake_frames import seq_dynamic_wakes
+from foxes.models.wake_frames.dynamic_wakes import DynamicWakes
+from foxes.models.wake_frames.rotor_wd import RotorWD
+from foxes.models.wake_frames.seq_dynamic_wakes import SeqDynamicWakes
+from foxes.utils import wd2uv
 
 from _model_smoke_helpers import run_model_smoke
 
@@ -20,3 +36,144 @@ MODEL_PATHS = [
 )
 def test_wake_frames_smoke(model_path, tmp_path):
     run_model_smoke(model_path, tmp_path)
+
+
+def _matrix_projection(points, source, wd):
+    axes = np.zeros((len(wd), 3, 3), dtype=config.dtype_double)
+    axes[:, 0, :2] = wd2uv(wd)
+    axes[:, 1, 0] = -axes[:, 0, 1]
+    axes[:, 1, 1] = axes[:, 0, 0]
+    axes[:, 2, 2] = 1
+    return np.einsum("stpd,sad->stpa", points - source[:, None, None], axes)
+
+
+def _farm_data(hubs, fields):
+    dims = (FC.STATE, FC.TURBINE)
+    return FData(
+        data={FV.TXYH: hubs, **fields},
+        dims={FV.TXYH: (*dims, FC.XYH), **dict.fromkeys(fields, dims)},
+    )
+
+
+@pytest.mark.parametrize("dtype,n_points", [(np.float32, 1), (np.float64, 9)])
+def test_rotor_wd_projection_matches_matrix(dtype, n_points):
+    rng = np.random.default_rng(328)
+    hubs = rng.uniform(0, 1500, (4, 2, 3)).astype(dtype)
+    wd = np.array([[180, 70], [270, 110], [0, 280], [360, 330]], dtype=dtype)
+    points = rng.uniform(0, 1500, (4, 5, 2 * n_points, 3)).astype(dtype)[:, :, ::2]
+    points[0, 0, 0] = hubs[0, 1]
+    points.flags.writeable = False
+    fdata = _farm_data(hubs, {FV.WD: wd})
+    tdata = TData.from_tpoints(points, np.full(n_points, 1 / n_points))
+    algo = SimpleNamespace(wake_deflection=NoDeflection())
+
+    result = RotorWD().get_wake_coos(algo, MData(), fdata, tdata, 1)
+
+    expected = _matrix_projection(points, hubs[:, 1], wd[:, 1])
+    assert result.dtype == expected.dtype
+    np.testing.assert_allclose(result, expected, rtol=1e-14, atol=1e-12)
+    np.testing.assert_array_equal(result[0, 0, 0], np.zeros(3))
+
+
+def test_rotor_wd_preserves_nonfinite_coordinate_propagation():
+    hubs = np.zeros((1, 1, 3))
+    wd = np.array([[0.0]])
+    points = np.array([[[[np.inf, 2, 3]], [[1, np.nan, 4]], [[1, 2, np.inf]]]])
+    fdata = _farm_data(hubs, {FV.WD: wd})
+    algo = SimpleNamespace(wake_deflection=NoDeflection())
+    tdata = TData.from_tpoints(points, np.ones(1))
+
+    with np.errstate(invalid="raise"):
+        result = RotorWD().get_wake_coos(algo, MData(), fdata, tdata, 0)
+
+    np.testing.assert_array_equal(
+        result, _matrix_projection(points, hubs[:, 0], wd[:, 0])
+    )
+
+
+def test_rotor_wd_preserves_deflection_near_downwind_threshold():
+    frame = RotorWD()
+    deflection = JimenezDeflection(rotate=True)
+    algo = SimpleNamespace(wake_frame=frame, wake_deflection=deflection, n_turbines=1)
+    hubs = np.array([[[0.0, 0.0, 90.0]]])
+    x = np.array([-1.0, 1e-8 - 1e-12, 1e-8 + 1e-12, 500.0])
+    points = np.broadcast_to(
+        np.stack((x, np.full(4, 5.0), np.full(4, 95.0)), axis=-1)[None, :, None],
+        (1, 4, 2, 3),
+    )
+    weights = np.array([0.25, 0.75])
+    fields = {FV.WD: [[270.0]], FV.CT: [[0.8]], FV.YAWM: [[20.0]], FV.D: [[100.0]]}
+    fdata = _farm_data(
+        hubs, {name: np.array(values) for name, values in fields.items()}
+    )
+    mdata = MData()
+    tdata = TData.from_tpoints(points, weights)
+    ref_tdata = TData.from_tpoints(points, weights)
+    raw = _matrix_projection(points, hubs[:, 0], fdata[FV.WD][:, 0])
+    expected = deflection.calc_deflection(algo, mdata, fdata, ref_tdata, 0, raw.copy())
+
+    result = frame.get_wake_coos(algo, mdata, fdata, tdata, 0)
+
+    np.testing.assert_allclose(result, expected, rtol=1e-14, atol=1e-12)
+    np.testing.assert_allclose(tdata[FC.WDEFL_ROT_ANGLE], ref_tdata[FC.WDEFL_ROT_ANGLE])
+    np.testing.assert_array_equal(
+        tdata[FC.WDEFL_ROT_ANGLE][0, :, 0] != 0, [False, False, True, True]
+    )
+
+
+def test_dynamic_wakes_projects_mixed_precision_target_offsets(monkeypatch):
+    frame = DynamicWakes(max_age=1)
+    wake = np.array([[[0, 0, 100, 20]]], dtype=np.float32)
+    monkeypatch.setattr(frame, "_calc_wakes", lambda *args: (wake, 0))
+    algo = SimpleNamespace(wake_deflection=NoDeflection())
+    mdata = MData(states_i0=0)
+    fdata = _farm_data(wake[..., :3], {FV.WD: np.array([[225.0]])})
+    points = np.array([[[[3, 4, 103], [4, 3, 95], [40, 40, 100]]]], dtype=np.float32)
+    tdata = TData.from_tpoints(points, np.full(3, 1 / 3))
+
+    result = frame.get_wake_coos(algo, mdata, fdata, tdata, 0)
+
+    inv_sqrt2 = 1 / np.sqrt(2)
+    np.testing.assert_allclose(
+        result[0, 0],
+        [
+            [20 + 7 * inv_sqrt2, inv_sqrt2, 3],
+            [20 + 7 * inv_sqrt2, -inv_sqrt2, -5],
+            [1e20, 1e20, 0],
+        ],
+        rtol=1e-14,
+    )
+    np.testing.assert_array_equal(tdata[FC.STATES_SEL], np.zeros((1, 1, 3)))
+
+
+def test_seq_dynamic_wakes_bounds_distance_blocks_and_preserves_nearest_ties(
+    monkeypatch,
+):
+    frame = SeqDynamicWakes()
+    traces = np.array([[-2, 0, 100], [2, 0, 100], [5, 0, 100], [9, 0, 100.0]])
+    frame._traces_p = traces[:, None]
+    frame._traces_v = np.tile([1.0, 0.0, 0.0], (len(traces), 1, 1))
+    frame._traces_l = np.array([[11.0], [22.0], [33.0], [44.0]])
+    frame._dt = np.full(len(traces) - 1, 4.0)
+    algo = SimpleNamespace(states=SimpleNamespace(counter=len(traces) - 1))
+    points = np.repeat([[0.0, 0.0, 100.0]], 8, axis=0)
+    points[:, 0] = [0, 2, 3, 5, 8, 9, 10, 15]
+    fdata = _farm_data(traces[None, -1:], {})
+    tdata = TData.from_tpoints(points.reshape(1, 4, 2, 3), np.full(2, 0.5))
+    sizes = []
+
+    def checked_cdist(block, candidates):
+        sizes.append(len(block) * len(candidates))
+        return cdist(block, candidates)
+
+    monkeypatch.setattr(seq_dynamic_wakes, "_TRACE_DISTANCE_BLOCK_SIZE", 12)
+    monkeypatch.setattr(seq_dynamic_wakes, "cdist", checked_cdist)
+
+    result = frame.get_wake_coos(algo, MData(), fdata, tdata, 0)
+
+    expected = cdist(points, traces).argmin(axis=1)
+    assert len(sizes) > 1 and max(sizes) <= 12 and sum(sizes) == 32
+    np.testing.assert_array_equal(tdata[FC.STATES_SEL].ravel(), expected)
+    np.testing.assert_array_equal(
+        result[..., 0].ravel(), [13, 22, 23, 33, 43, 44, 45, 1e20]
+    )

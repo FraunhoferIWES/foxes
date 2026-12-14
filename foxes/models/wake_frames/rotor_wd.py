@@ -89,29 +89,38 @@ class RotorWD(WakeFrame):
         Returns
         -------
         wake_coos
-            The wake frame coordinates of the evaluation
-            points, shape: (n_states, n_targets, n_tpoints, 3)
+            Downwind, crosswind and vertical coordinates in metres, after
+            wake deflection. Shape: ``(FC.STATE, FC.TARGET, FC.TPOINT, 3)``.
 
         """
-        n_states = tdata.n_states
-        assert n_states is not None
         targets = tdata[FC.TARGETS]
-
-        xyz = fdata[FV.TXYH][:, downwind_index]
-        delta = targets - xyz[:, None, None, :]
-        del xyz
-
+        source = fdata[FV.TXYH][:, downwind_index, None, None, :]
+        dx = targets[..., 0] - source[..., 0]
+        dy = targets[..., 1] - source[..., 1]
         wd = fdata[self.var_wd][:, downwind_index]
+        wind = wd2uv(wd, axis=-1).astype(config.dtype_double, copy=False)
+        nx, ny = wind.T[:, :, None, None]
 
-        nax: np.ndarray = np.zeros((n_states, 3, 3), dtype=config.dtype_double)
-        n = nax[:, 0, :2]
-        n[:] = wd2uv(wd, axis=-1)
-        m = nax[:, 1, :2]
-        m[:] = np.stack([-n[:, 1], n[:, 0]], axis=-1)
-        nax[:, 2, 2] = 1
-        del wd
+        coos = np.empty(targets.shape, dtype=np.result_type(dx.dtype, wind.dtype))
+        x, y, z = np.moveaxis(coos, -1, 0)
 
-        coos = np.einsum("stpd,sad->stpa", delta, nax)
+        # Reuse the vertical output plane as scratch for the two horizontal sums.
+        with np.errstate(invalid="ignore", over="ignore", under="ignore"):
+            np.multiply(dx, nx, out=x)
+            np.multiply(dy, ny, out=z)
+            np.add(x, z, out=x)
+            np.multiply(dx, -ny, out=y)
+            np.multiply(dy, nx, out=z)
+            np.add(y, z, out=y)
+
+        np.subtract(targets[..., 2], source[..., 2], out=z)
+
+        # Preserve NaNs from the zero-weighted terms in the original projection.
+        invalid_height = ~np.isfinite(z)
+        np.copyto(x, np.nan, where=invalid_height)
+        np.copyto(y, np.nan, where=invalid_height)
+        np.copyto(z, np.nan, where=~np.isfinite(dx) | ~np.isfinite(dy))
+        del dx, dy, invalid_height
 
         wdfl = algo.wake_deflection
         assert wdfl is not None, "Wake deflection model not initialized"

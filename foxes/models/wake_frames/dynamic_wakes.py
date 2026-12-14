@@ -601,13 +601,14 @@ class DynamicWakes(WakeFrame):
 
                         # project target points onto wake points:
                         assert agsd is not None
-                        dp = points[si, :, None, :2] - wdata[None, stsd, agsd, :2]
-                        projx = (
-                            dp[:, :, 0] * nx[None, :, 0] + dp[:, :, 1] * nx[None, :, 1]
-                        )
-                        projy = (
-                            -dp[:, :, 0] * nx[None, :, 1] + dp[:, :, 1] * nx[None, :, 0]
-                        )
+                        delta_x = points[si, :, None, 0] - wdata[None, stsd, agsd, 0]
+                        delta_y = points[si, :, None, 1] - wdata[None, stsd, agsd, 1]
+                        projx = delta_x * nx[None, :, 0]
+                        projy = delta_x * -nx[None, :, 1]
+                        del delta_x
+                        projx += delta_y * nx[None, :, 1]
+                        projy += delta_y * nx[None, :, 0]
+                        del delta_y
                         selp = (
                             (projx > -dx[None, :])
                             & (projx < dx[None, :])
@@ -625,7 +626,7 @@ class DynamicWakes(WakeFrame):
                             del w
 
                         done[sel] = True
-                        del dp, projx, projy, selp
+                        del projx, projy, selp
                     del stsd, ags1, ags0, agsd
 
                     if np.all(done):

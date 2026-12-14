@@ -1405,6 +1405,10 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Performance:
   - Eager farm and point engines refill a bounded chunk queue as workers finish,
     while merging results in state and target order.
+  - `RotorWD` projects wake coordinates directly, reducing temporary memory
+    and calculation time without changing wake deflection.
+  - `DynamicWakes` uses smaller projection temporaries, and `SeqDynamicWakes`
+    searches for the nearest trace point in bounded distance blocks.
   - Farm and point calculations check the maximum wake length in bounded
     blocks and avoid copying wake buffers when all candidate targets are in range.
   - Farm calculations use hub distances to skip exact cutoff checks for
