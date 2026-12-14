@@ -123,6 +123,23 @@ def test_newa_centre_rotor_resamples_explicit_points(newa_farm_input):
     np.testing.assert_allclose(result[FV.AMB_REWS][:, 1], reference[FV.AMB_REWS][:, 1])
 
 
+def test_newa_fixed_ti_does_not_read_tke(newa_farm_input):
+    farm, path, _ = newa_farm_input
+    with xr.open_dataset(path, engine=foxes.config.nc_engine) as source:
+        data = source.load()
+    data["TKE"] = xr.full_like(data["WS"], np.nan)
+    data["RHO"] = xr.full_like(data["WS"], 1.2)
+    data.to_netcdf(path, engine=foxes.config.nc_engine)
+
+    states = NEWAStates(path, fixed_vars={FV.TI: 0.06}, bounds_extra_space=None)
+    algo = foxes.algorithms.Downwind(farm, states, wake_models=[], verbosity=0)
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        result = algo.calc_farm()
+
+    np.testing.assert_allclose(result[FV.AMB_TI], 0.06)
+    np.testing.assert_allclose(result[FV.AMB_RHO], 1.2)
+
+
 def _interpolation_data():
     grid_points = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
     values = np.array([[0.0], [1.0], [1.0]])

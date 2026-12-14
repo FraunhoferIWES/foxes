@@ -1381,6 +1381,8 @@ This major version introduces the concept of `Engines` which handle the chunking
 ## v1.10.4
 
 - Inputs:
+  - `NEWAStates` no longer reads or validates TKE when TI is supplied as a
+    fixed variable. Other WRF input fields remain subject to normal validation.
   - Dataset-backed states in `fly` and `lazy` modes reuse prepared input
     fields across hub and rotor sampling within a worker chunk.
 - Models:

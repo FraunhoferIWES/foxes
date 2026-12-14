@@ -86,7 +86,9 @@ class NEWAStates(DatasetStates):
         output_vars
             The output variables to load, if None,
             the default variables are loaded
-            (FV.WS, FV.WD, FV.TI, FV.RHO)
+            (FV.WS, FV.WD, FV.TI, FV.RHO).
+            Turbulence intensity is derived from TKE unless supplied through
+            ``fixed_vars``.
         var2ncvar
             A dictionary mapping foxes variable names
             to the corresponding netcdf variable names.
@@ -160,7 +162,9 @@ class NEWAStates(DatasetStates):
             wrf_point_plot_pars,
             "wrf_point_plot_pars",
         )
-        self.variables = list(set([v if v != FV.TI else FV.TKE for v in ovars]))
+        self.variables = list(
+            dict.fromkeys(FV.TKE if v == FV.TI else v for v in self.variables)
+        )
 
         self._cmap = {
             FC.STATE: self.time_coord,
