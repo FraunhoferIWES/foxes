@@ -1,4 +1,5 @@
 from copy import deepcopy
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -8,9 +9,9 @@ import foxes
 import foxes.constants as FC
 import foxes.variables as FV
 from foxes.algorithms.downwind.models.prepare_for_output import PrepareForOutput
-from foxes.models.outputs import FarmResultsOutput, SliceData
-from foxes.core import FData, MData
+from foxes.core import FData, MData, TData
 from foxes.input.states import DatasetStates, FieldData
+from foxes.models.outputs import FarmResultsOutput, SliceData
 
 
 def _field_dataset():
@@ -120,6 +121,49 @@ def test_dataset_field_applies_explicit_selections_once():
         assert actual.shape == (2, 2, 2, 3, 1)
         result = algo.calc_farm()
     assert result.sizes[FC.STATE] == 2
+
+
+@pytest.mark.parametrize("load_mode", ["lazy", "fly"])
+def test_dataset_chunk_inputs_follow_state_selection(tmp_path, monkeypatch, load_mode):
+    if load_mode == "lazy":
+        pytest.importorskip("dask")
+    source = _field_dataset()
+    path = tmp_path / "field.nc"
+    source.to_netcdf(path)
+    algo = _field_algorithm(path, [1250.0, 1250.0], load_mode=load_mode)
+    with foxes.Engine.new("numpy", verbosity=0):
+        algo.initialize()
+        try:
+            states = algo.states
+            prepare = Mock(wraps=states._get_data)
+            monkeypatch.setattr(states, "_get_data", prepare)
+            _, metadata = algo.get_model_data()
+            extra_data = metadata.copy()
+            for labels, x, expected_preparations in (
+                ([10, 11], 1250.0, 1),
+                ([10, 11], 1500.0, 1),
+                ([12, 13], 1250.0, 2),
+            ):
+                md = MData(
+                    data={FC.STATE: np.asarray(labels)},
+                    dims={FC.STATE: (FC.STATE,)},
+                    states_i0=0,
+                    extra_data=extra_data,
+                )
+                td = TData.from_points(np.tile([x, 1250.0, 100.0], (2, 1, 1)))
+                result = states.calculate(algo, md, FData(), td)
+                expected = source.ws.sel(time=labels).interp(
+                    x=x, y=1250.0, height=100.0
+                )
+                np.testing.assert_allclose(result[FV.WS][:, 0, 0], expected)
+                assert prepare.call_count == expected_preparations
+
+            md[FC.STATE] = np.array([98, 99])
+            error = KeyError if load_mode == "lazy" else ValueError
+            with pytest.raises(error, match="not all values|Failed to read data"):
+                states.calculate(algo, md, FData(), td)
+        finally:
+            algo.finalize()
 
 
 @pytest.mark.parametrize("engine_type", ["numpy", "process"])

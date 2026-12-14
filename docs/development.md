@@ -15,6 +15,14 @@ development change finishes with an explicit coding-style review of changed
 code, repository-wide pre-commit, current docstrings and FOXES documentation,
 and an entry in the current-version final changelog section.
 
+When fixing a bug, ask whether the same cause can affect sibling models or
+implementations, including future ones. Fix it at the shared owner when
+possible. Consult the requester before implementing an isolated workaround.
+
+Keep responsibilities with their owners. Algorithms coordinate execution;
+they should not contain special cases for individual rotors, states readers,
+or other models' internals.
+
 ## Forward-Only Development
 
 FOXES development is strictly forward-looking by default under

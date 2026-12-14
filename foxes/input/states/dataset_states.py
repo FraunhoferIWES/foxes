@@ -10,6 +10,9 @@ import pandas as pd
 import xarray as xr
 from scipy.interpolate import interpn
 
+import foxes.constants as FC
+import foxes.variables as FV
+from foxes.config import config, get_input_path
 from foxes.core import (
     Algorithm,
     FData,
@@ -19,13 +22,9 @@ from foxes.core import (
     TData,
     map_with_engine,
 )
-from foxes.utils import import_module, xarray_utils
 from foxes.data import STATES, StaticData
+from foxes.utils import import_module, xarray_utils
 from foxes.utils.wind_dir import uv2wd, wd2uv
-from foxes.config import config, get_input_path
-import foxes.variables as FV
-import foxes.constants as FC
-
 
 _PATTERN_CHARS = re.compile(r"[*?\[]")
 """Characters that turn a path into a glob pattern.
@@ -1009,7 +1008,9 @@ class DatasetStates(States):
         """
         Load chunk data according to load mode.
 
-        This function adds data to mdata.
+        For ``lazy`` and ``fly`` modes, reuse the prepared inputs for the
+        same state selection within a worker chunk, independently of the
+        requested target points.
 
         Parameters
         ----------
@@ -1031,123 +1032,113 @@ class DatasetStates(States):
         if self.load_mode == "preload":
             return
 
-        # prepare:
+        i0 = mdata.states_i0(counter=True)
+        n_states = mdata.n_states
+        assert i0 is not None and n_states is not None
+        labels = mdata[FC.STATE] if FC.STATE in mdata else np.arange(i0, i0 + n_states)
+        key = self.var("chunk_inputs")
+        cached = mdata.extra_data.get(key)
+        if cached is None or cached[0] != i0 or not np.array_equal(cached[1], labels):
+            ds = self._read_chunk_dataset(i0, labels)
+            cached = (i0, labels.copy(), self._get_data(ds, verbosity=0))
+            mdata.extra_data[key] = cached
+        self._bind_chunk_inputs(mdata, *cached[2])
+
+    def _read_chunk_dataset(self, i0: int, labels: np.ndarray) -> xr.Dataset:
         assert FC.STATE in self._cmap, (
             f"States '{self.name}': States coordinate '{FC.STATE}' not in cmap {self._cmap}"
         )
         states_coord = self._cmap[FC.STATE]
-        n_states = mdata.n_states
-        assert n_states is not None
-        edata = mdata.extra_data
-
-        # lazy loading:
         if self.load_mode == "lazy":
-            i0 = mdata.states_i0(counter=True)
-            assert i0 is not None
-            labels = (
-                mdata[FC.STATE] if FC.STATE in mdata else np.arange(i0, i0 + n_states)
-            )
-            data = self.__lazy_data.sel({states_coord: labels}).load()
-
-        # loading this chunk's data on the fly:
-        elif self.load_mode == "fly":
-            chunk_data: list[xr.Dataset] = []
-            i0 = mdata.states_i0(counter=True)
-            assert i0 is not None
-            i1 = i0 + n_states
-            labels = mdata[FC.STATE] if FC.STATE in mdata else np.arange(i0, i1)
-            label_i0 = 0
-            j0 = 0
-            for fpath, n in self._files_maxi.items():
-                if i0 < j0 or i0 == i1:
-                    break
-                else:
-                    j1 = j0 + n
-                    if i0 < j1:
-                        a = i0 - j0
-                        b = min(i1, j1) - j0
-                        assert b > a, (
-                            f"States '{self.name}': Invalid state indices for file {fpath}: (i0, i1, j0, j1, a, b) = {(i0, i1, j0, j1, a, b)}"
-                        )
-                        isel = copy(self.isel) if self.isel is not None else {}
-                        sel = copy(self.sel) if self.sel is not None else {}
-                        n_file_states = b - a
-                        sel[states_coord] = labels[label_i0 : label_i0 + n_file_states]
-
-                        d = _read_nc_file(
-                            fpath,
-                            coords=list(self._cmap.values()),
-                            vars=list(self._vars.values()),
-                            nc_engine=config.nc_engine,
-                            isel=isel,
-                            sel=sel,
-                            mode="load",
-                            drop_vars=[str(v) for v in self.drop_vars],
-                            sort=self.sort,
-                            check_input_nans=self.check_input_nans,
-                            preprocess=self.preprocess_nc,
-                        )
-                        if d is not None:
-                            assert isinstance(d, xr.Dataset)
-                            chunk_data.append(d)
-                        else:
-                            raise ValueError(
-                                f"States '{self.name}': Failed to read data for file {fpath}"
-                            )
-                        del d
-                        i0 += b - a
-                        label_i0 += n_file_states
-                    j0 = j1
-
-            assert i0 == i1, (
-                f"States '{self.name}': Missing states for load_mode '{self.load_mode}': (i0, i1) = {(i0, i1)}"
-            )
-            assert label_i0 == n_states
-            assert len(chunk_data) > 0, (
-                f"States '{self.name}': No data read for load_mode '{self.load_mode}'"
-            )
-            if len(chunk_data) == 1:
-                data = chunk_data[0]
-            else:
-                data = xr.concat(
-                    chunk_data,
-                    dim=states_coord,
-                    data_vars="minimal",
-                    coords="minimal",
-                    compat="override",
-                    join="exact",
-                    combine_attrs="drop",
-                )
-
-        else:
+            return self.__lazy_data.sel({states_coord: labels}).load()
+        if self.load_mode != "fly":
             raise NotImplementedError(
                 f"States '{self.name}': load mode '{self.load_mode}' not implemented"
             )
+        return self._read_fly_chunk(i0, labels, states_coord)
 
-        # add data to mdata:
-        if self.load_mode != "preload":
-            coords, prepared_data, weights = self._get_data(data, verbosity=0)
-            vmap = {FC.STATE: FC.STATE, FC.TURBINE: FC.TURBINE}
-            edata[self.META]["data_keys"] = []
-            for dims, prepared_entry in prepared_data.items():
-                dms = tuple([vmap.get(c, self.var(c)) for c in dims])
+    def _read_fly_chunk(
+        self, i0: int, labels: np.ndarray, states_coord: str
+    ) -> xr.Dataset:
+        chunk_data: list[xr.Dataset] = []
+        i1 = i0 + len(labels)
+        label_i0 = 0
+        j0 = 0
+        for fpath, n in self._files_maxi.items():
+            if i0 < j0 or i0 == i1:
+                break
+            j1 = j0 + n
+            if i0 < j1:
+                n_file_states = min(i1, j1) - i0
+                sel = {} if self.sel is None else self.sel.copy()
+                sel[states_coord] = labels[label_i0 : label_i0 + n_file_states]
+                d = _read_nc_file(
+                    fpath,
+                    coords=list(self._cmap.values()),
+                    vars=list(self._vars.values()),
+                    nc_engine=config.nc_engine,
+                    isel=copy(self.isel),
+                    sel=sel,
+                    mode="load",
+                    drop_vars=[str(v) for v in self.drop_vars],
+                    sort=self.sort,
+                    check_input_nans=self.check_input_nans,
+                    preprocess=self.preprocess_nc,
+                )
+                if not isinstance(d, xr.Dataset):
+                    raise ValueError(
+                        f"States '{self.name}': Failed to read data for file {fpath}"
+                    )
+                chunk_data.append(d)
+                i0 += n_file_states
+                label_i0 += n_file_states
+            j0 = j1
 
-                mdata[dms[-1]] = np.asarray(prepared_entry[1], dtype=str)
-                mdata.dims[dms[-1]] = (dms[-1],)
+        assert i0 == i1 and label_i0 == len(labels) and chunk_data, (
+            f"States '{self.name}': Missing states for load_mode '{self.load_mode}': (i0, i1) = {(i0, i1)}"
+        )
+        if len(chunk_data) == 1:
+            return chunk_data[0]
+        return xr.concat(
+            chunk_data,
+            dim=states_coord,
+            data_vars="minimal",
+            coords="minimal",
+            compat="override",
+            join="exact",
+            combine_attrs="drop",
+        )
 
-                mdata[prepared_entry[0]] = prepared_entry[2]
-                mdata.dims[prepared_entry[0]] = dms
+    def _bind_chunk_inputs(
+        self,
+        mdata: MData,
+        coords: dict[str, np.ndarray],
+        prepared_data: dict[tuple[str, ...], tuple[str, list[str], np.ndarray]],
+        weights: np.ndarray | None,
+    ) -> None:
+        vmap = {FC.STATE: FC.STATE, FC.TURBINE: FC.TURBINE}
+        data_keys = []
+        for dims, (key, variables, values) in prepared_data.items():
+            dms = tuple(vmap.get(c, self.var(c)) for c in dims)
+            mdata[dms[-1]] = np.asarray(variables, dtype=str)
+            mdata.dims[dms[-1]] = (dms[-1],)
+            # Farm setup can reorder these arrays in place.
+            mdata[key] = values.copy() if dms[:2] == (FC.STATE, FC.TURBINE) else values
+            mdata.dims[key] = dms
+            data_keys.append(key)
 
-                edata[self.META]["data_keys"].append(prepared_entry[0])
+        mdata.extra_data[self.META] = {
+            **mdata.extra_data[self.META],
+            "data_keys": data_keys,
+        }
+        if weights is not None:
+            mdata[FV.WEIGHT] = weights
+            mdata.dims[FV.WEIGHT] = (FC.STATE,)
 
-            if weights is not None:
-                mdata[FV.WEIGHT] = weights
-                mdata.dims[FV.WEIGHT] = (FC.STATE,)
-
-            for c, d in coords.items():
-                c = self.var(c) if c not in [FC.STATE, FC.TURBINE] else c
-                mdata[c] = d
-                mdata.dims[c] = (c,)
+        for c, d in coords.items():
+            c = vmap.get(c, self.var(c))
+            mdata[c] = d
+            mdata.dims[c] = (c,)
 
     def set_running(
         self,
