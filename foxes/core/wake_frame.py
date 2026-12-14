@@ -18,6 +18,115 @@ if TYPE_CHECKING:
     from foxes.core.data import FData, MData
 
 
+_WAKE_DISTANCE_BLOCK_SIZE = 32_768
+
+
+def _wake_distances(points: np.ndarray, centres: np.ndarray) -> np.ndarray:
+    """Calculate Euclidean distances without allocating the xyz differences."""
+    distance = points[..., 0] - centres[..., 0]
+    work = np.empty_like(distance)
+    np.square(distance, out=distance)
+    for axis in (1, 2):
+        np.subtract(points[..., axis], centres[..., axis], out=work)
+        np.square(work, out=work)
+        np.add(distance, work, out=distance)
+    np.sqrt(distance, out=distance)
+    return distance
+
+
+def _wake_target_radii(points: np.ndarray, hubs: np.ndarray) -> np.ndarray:
+    """Bound each target's actual evaluation-point offsets over all states."""
+    n_states, n_targets, n_tpoints, _ = points.shape
+    step = max(1, _WAKE_DISTANCE_BLOCK_SIZE // max(1, n_states * n_tpoints))
+    radii = np.empty(n_targets, dtype=np.result_type(points, hubs))
+    for target_i in range(0, n_targets, step):
+        s = slice(target_i, target_i + step)
+        radii[s] = _wake_distances(points[:, s], hubs[:, s, None]).max(
+            axis=(0, 2), initial=0.0
+        )
+    return radii
+
+
+def _screen_wake_targets(
+    source: np.ndarray,
+    max_length: float,
+    hubs: np.ndarray,
+    radii: np.ndarray,
+    selected: np.ndarray,
+) -> np.ndarray:
+    """Select guaranteed hits and return the targets that still need point checks."""
+    n_states, n_targets, _ = hubs.shape
+    step = max(1, _WAKE_DISTANCE_BLOCK_SIZE // n_states)
+    candidates = np.empty(n_targets, dtype=bool)
+
+    # Leave near-boundary and nonfinite distances to the exact point check.
+    eps = 8 * np.finfo(radii.dtype).eps
+    extent = radii + eps * radii + eps * max(1.0, max_length)
+    for target_i in range(0, n_targets, step):
+        s = slice(target_i, target_i + step)
+        centres = hubs[:, s].astype(radii.dtype, copy=False)
+        distance = _wake_distances(centres, source[:, None])
+        selected[s] = np.any(distance < max_length - extent[s], axis=0)
+        outside = (distance > max_length + extent[s]) & np.isfinite(distance)
+        candidates[s] = ~selected[s] & ~np.all(outside, axis=0)
+    return candidates
+
+
+def _targets_within_wake_length(
+    points: np.ndarray,
+    source: np.ndarray,
+    max_length: float,
+    hub_bounds: tuple[np.ndarray, np.ndarray] | None = None,
+) -> np.ndarray:
+    """Keep targets reached by any target point in any state of the chunk."""
+    n_states, n_targets, n_tpoints, _ = points.shape
+    selected = np.zeros(n_targets, dtype=bool)
+    if not points.size:
+        return selected
+
+    # Do not infer hits from hub bounds where the exact norm could overflow.
+    candidates = None
+    if hub_bounds is not None:
+        hubs, radii = hub_bounds
+        if 0 <= max_length < np.sqrt(np.finfo(radii.dtype).max) / 2:
+            candidates = _screen_wake_targets(source, max_length, hubs, radii, selected)
+            if not candidates.any():
+                return selected
+
+    # Bound distance workspace independently of the state and target chunk sizes.
+    target_step = max(1, min(n_targets, _WAKE_DISTANCE_BLOCK_SIZE // n_tpoints))
+    for target_i in range(0, n_targets, target_step):
+        target_slice = slice(target_i, target_i + target_step)
+        selected_block = selected[target_slice]
+        keep = selected_block
+        check = None if candidates is None else candidates[target_slice]
+        if check is not None:
+            if not check.any():
+                continue
+            if check.all():
+                check = None
+            else:
+                keep = keep[check]
+
+        state_step = max(1, _WAKE_DISTANCE_BLOCK_SIZE // (keep.size * n_tpoints))
+        for state_i in range(0, n_states, state_step):
+            state_slice = slice(state_i, state_i + state_step)
+            block = points[state_slice, target_slice]
+            if check is not None:
+                block = block[:, check]
+            distance = _wake_distances(block, source[state_slice, None, None])
+
+            # Once every target in this block is selected, later states cannot change it.
+            keep |= np.any(distance <= max_length, axis=(0, 2))
+            if keep.all():
+                break
+
+        if check is not None:
+            selected_block[check] = keep
+
+    return selected
+
+
 class WakeFrame(Model):
     """
     Abstract base class for wake frames.

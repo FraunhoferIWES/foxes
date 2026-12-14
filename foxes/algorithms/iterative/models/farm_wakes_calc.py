@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
 
 from foxes.core import FarmDataModel, TData
+from foxes.core.wake_frame import _targets_within_wake_length, _wake_target_radii
 import foxes.constants as FC
 import foxes.variables as FV
 
@@ -115,6 +116,7 @@ class FarmWakesCalculation(FarmDataModel):
         # generate all wake evaluation points
         # (n_states, n_order, n_rpoints)
         pwake2tdata = {}
+        target_radii = {}
         for wname in algo.wake_models:
             pwake = algo.partial_wakes[wname]
             if pwake.name not in pwake2tdata:
@@ -126,29 +128,39 @@ class FarmWakesCalculation(FarmDataModel):
                 pwake2tdata[pwake.name] = pwake.get_initial_tdata(
                     algo, mdata, fdata, amb_res, rwghts, wmodels
                 )
+                points = pwake2tdata[pwake.name][FC.TARGETS]
+                if algo.has_max_wake_length and points.shape[2] > 1:
+                    target_radii[pwake.name] = _wake_target_radii(
+                        points, fdata[FV.TXYH]
+                    )
 
         def _contribute(
             wdeltas: dict[str, np.ndarray], oi: int, target_slice: slice
         ) -> None:
             """Accumulate one source's contribution for the current wake model."""
 
-            # grab target slice:
+            tsel = None
+            if algo.has_max_wake_length:
+                hubs = fdata[FV.TXYH]
+                tsel = _targets_within_wake_length(
+                    tdatap[FC.TARGETS][:, target_slice],
+                    hubs[:, oi],
+                    algo.max_wake_length_km * 1e3,
+                    (hubs[:, target_slice], radii[target_slice])
+                    if radii is not None
+                    else None,
+                )
+                if not tsel.any():
+                    return
+                if tsel.all():
+                    tsel = None
+
+            # Use views unless only some targets are within range.
             s = np.s_[:, target_slice]
             tdata = cast(TData, tdatap.get_slice([FC.STATE, FC.TARGET], s))
-            wdelta = {v: d[s] for v, d in wdeltas.items()}
-
-            # reduce to targets within max wake length, if applicable:
-            if algo.has_max_wake_length:
-                tpts = tdata[FC.TARGETS]
-                opts = fdata[FV.TXYH][:, oi]
-                tsel = np.any(
-                    np.linalg.norm(tpts - opts[:, None, None, :], axis=-1)
-                    <= algo.max_wake_length_km * 1e3,
-                    axis=(0, 2),
-                )
-                if not np.any(tsel):
-                    return
-                wdelta0 = wdelta
+            wdelta0 = {v: d[s] for v, d in wdeltas.items()}
+            wdelta = wdelta0
+            if tsel is not None:
                 tdata = tdata.get_targets_subset(tsel)
                 wdelta = {v: d[:, tsel, ...] for v, d in wdelta0.items()}
 
@@ -157,8 +169,8 @@ class FarmWakesCalculation(FarmDataModel):
                 algo, mdata, fdata, tdata, oi, wdelta, wmodel, pwake
             )
 
-            # restore full data, if applicable:
-            if algo.has_max_wake_length:
+            # Copy updates from a partial selection back into the original buffer.
+            if tsel is not None:
                 for v in wdelta0.keys():
                     wdelta0[v][:, tsel, ...] = wdelta[v]
 
@@ -197,6 +209,7 @@ class FarmWakesCalculation(FarmDataModel):
             pwake = algo.partial_wakes[wname]
             gmodel = algo.ground_models[wname]
             tdatap = pwake2tdata[pwake.name]
+            radii = target_radii.get(pwake.name)
             wdeltas = pwake.new_wake_deltas(algo, mdata, fdata, tdatap, wmodel)
             for oi in range(n_turbines):
                 if oi > 0:

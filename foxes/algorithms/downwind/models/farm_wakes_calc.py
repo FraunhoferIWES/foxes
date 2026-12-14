@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 
 from foxes.core import FarmDataModel, TData
+from foxes.core.wake_frame import _targets_within_wake_length, _wake_target_radii
 import foxes.constants as FC
 import foxes.variables as FV
 
@@ -104,6 +105,7 @@ class FarmWakesCalculation(FarmDataModel):
         # Share target data across wake models that use the same partial-wake model.
         pwake2tdata = {}
         pwake2wmodels = {}
+        target_radii = {}
         for wname in algo.wake_models:
             pwake = algo.partial_wakes[wname]
             if pwake not in pwake2tdata:
@@ -116,6 +118,9 @@ class FarmWakesCalculation(FarmDataModel):
                     algo, mdata, fdata, amb_res, rwghts, wmodels
                 )
                 pwake2wmodels[pwake] = wmodels
+                points = pwake2tdata[pwake][FC.TARGETS]
+                if algo.has_max_wake_length and points.shape[2] > 1:
+                    target_radii[pwake] = _wake_target_radii(points, fdata[FV.TXYH])
 
         # Keep each wake model's accumulated contributions separate until finalization.
         wake_deltas = {}
@@ -128,29 +133,30 @@ class FarmWakesCalculation(FarmDataModel):
         def _contribute(wname: str, source_index: int, target_slice: slice) -> None:
             """Helper function for contribution of wake deltas to wake results"""
 
-            # Use the same target slice for evaluation and in-place accumulation.
             pwake = algo.partial_wakes[wname]
-            s = np.s_[:, target_slice]
-            tdata = cast(TData, pwake2tdata[pwake].get_slice([FC.STATE, FC.TARGET], s))
-            wdelta = {v: d[s] for v, d in wake_deltas[wname].items()}
-
-            # Keep a target if any of its points is within range in any state.
+            targets = pwake2tdata[pwake]
             tsel = None
             if algo.has_max_wake_length:
-                tpts = tdata[FC.TARGETS]
-                opts = fdata[FV.TXYH][:, source_index]
-                tsel = np.any(
-                    np.linalg.norm(tpts - opts[:, None, None, :], axis=-1)
-                    <= algo.max_wake_length_km * 1e3,
-                    axis=(0, 2),
+                hubs = fdata[FV.TXYH]
+                tsel = _targets_within_wake_length(
+                    targets[FC.TARGETS][:, target_slice],
+                    hubs[:, source_index],
+                    algo.max_wake_length_km * 1e3,
+                    (hubs[:, target_slice], target_radii[pwake][target_slice])
+                    if pwake in target_radii
+                    else None,
                 )
-                if np.all(tsel):
-                    tsel = None
-                elif not np.any(tsel):
+                if not tsel.any():
                     return
+                if tsel.all():
+                    tsel = None
 
+            # Use the same target slice for evaluation and in-place accumulation.
+            s = np.s_[:, target_slice]
+            tdata = cast(TData, targets.get_slice([FC.STATE, FC.TARGET], s))
+            wdelta0 = {v: d[s] for v, d in wake_deltas[wname].items()}
+            wdelta = wdelta0
             if tsel is not None:
-                wdelta0 = wdelta
                 tdata = tdata.get_targets_subset(tsel)
                 wdelta = {v: d[:, tsel, ...] for v, d in wdelta0.items()}
 
@@ -234,6 +240,11 @@ class FarmWakesCalculation(FarmDataModel):
                     pwake2wmodels[partial],
                     oi,
                 )
+                if pose_changed and partial in target_radii:
+                    s = slice(oi, oi + 1)
+                    target_radii[partial][s] = _wake_target_radii(
+                        targets[FC.TARGETS][:, s], fdata[FV.TXYH][:, s]
+                    )
 
             # Replay only if the pose change altered points or other wake inputs.
             return any(

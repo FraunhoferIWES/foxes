@@ -5,6 +5,7 @@ import numpy as np
 from typing import TYPE_CHECKING, Any, cast
 
 from foxes.core import PointDataModel
+from foxes.core.wake_frame import _targets_within_wake_length
 import foxes.variables as FV
 import foxes.constants as FC
 
@@ -149,28 +150,31 @@ class PointWakesCalculation(PointDataModel):
         ) -> None:
             """Helper function for contribution of wake deltas to wake results"""
 
-            # reduce to targets within max wake length, if applicable:
+            tsel = None
+            wdeltas0 = wdeltas
             if algo.has_max_wake_length:
-                tpts = tdata[FC.TARGETS]
-                opts = fdata[FV.TXYH][:, oi]
-                tsel = np.any(
-                    np.linalg.norm(tpts - opts[:, None, None, :], axis=-1)
-                    <= algo.max_wake_length_km * 1e3,
-                    axis=(0, 2),
+                tsel = _targets_within_wake_length(
+                    tdata[FC.TARGETS],
+                    fdata[FV.TXYH][:, oi],
+                    algo.max_wake_length_km * 1e3,
                 )
-                if not np.any(tsel):
+                if not tsel.any():
                     return
-                wdeltas0 = wdeltas
-                tdata = tdata.get_targets_subset(tsel)
-                wdeltas = {v: d[:, tsel, ...] for v, d in wdeltas0.items()}
+                if tsel.all():
+                    # Isolate wake-frame metadata without copying the target arrays.
+                    tdata = tdata.get_targets_subset(slice(None))
+                    tsel = None
+                else:
+                    tdata = tdata.get_targets_subset(tsel)
+                    wdeltas = {v: d[:, tsel, ...] for v, d in wdeltas0.items()}
 
             # compute contributions:
             gmodel.contribute_to_point_wakes(
                 algo, mdata, fdata, tdata, oi, wdeltas, wmodel
             )
 
-            # restore full data, if applicable:
-            if algo.has_max_wake_length:
+            # Copy updates from a partial selection back into the original buffer.
+            if tsel is not None:
                 for v in wdeltas0.keys():
                     wdeltas0[v][:, tsel, ...] = wdeltas[v]
 

@@ -1398,9 +1398,12 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Downwind combines incoming wakes from all active models before using a
     turbine as a wake source. Iterative retains one wake-model buffer at a
     time and refreshes the rotors after combining all wake effects.
-  - Downwind avoids copying wake data when all candidate targets are within
-    the maximum wake length.
   - The `Niayifar` model-book preset uses Betz induction to match the
     reference Gaussian velocity deficit.
+- Performance:
+  - Farm and point calculations check the maximum wake length in bounded
+    blocks and avoid copying wake buffers when all candidate targets are in range.
+  - Farm calculations use hub distances to skip exact cutoff checks for
+    rotor grids that are definitely in or out of range.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4](https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4)
