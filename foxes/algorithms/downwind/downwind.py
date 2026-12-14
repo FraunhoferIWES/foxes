@@ -93,7 +93,10 @@ class Downwind(Algorithm):
         mbook
             The model book
         max_wake_length_km
-            The maximum wake length in km. If None, no maximum length is applied.
+            The inclusive distance limit from the wake source in kilometres.
+            A target is evaluated in the whole chunk if any of its points
+            reaches this limit or is closer in any state. ``None`` disables
+            this filter.
         population_params
             The population parameters. If provided, this will be
             used to create the population model.

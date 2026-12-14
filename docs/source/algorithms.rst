@@ -33,8 +33,14 @@ Common parameters
 * ``ground_models`` adds effects such as wake reflection at the ground.
   Like ``partial_wakes``, it can be set for each wake model separately.
 * ``farm_controller`` determines how and in what order the turbine models run.
-* ``max_wake_length_km`` limits how far wakes extend, in kilometres. Some
-  wake frames, such as streamlines, require this limit.
+* ``max_wake_length_km`` skips targets outside the given three-dimensional
+  distance from the wake-source turbine, in kilometres. A target is kept
+  for the whole chunk if any of its points is at or below the limit in any
+  state of that chunk. For farm targets with multiple evaluation points,
+  hub distance and the actual point offsets can settle that test without
+  checking every point for each wake source. Targets near the cutoff still
+  use the exact point distances. Some wake frames, such as streamlines,
+  require this limit.
 * ``mbook`` overrides the default model book used to look up models by name.
   ``dbook`` overrides the default data book used to find files such as
   turbine power curves.

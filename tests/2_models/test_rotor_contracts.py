@@ -255,6 +255,46 @@ def test_downwind_uses_refreshed_ambient_rotor_samples(
         assert refreshed[FV.REWS].item() < refreshed[FV.AMB_REWS].item()
 
 
+def test_downwind_refreshes_wake_cutoff_bounds_after_rotor_growth():
+    class GrowRotor(foxes.core.TurbineModel):
+        def output_farm_vars(self, algo):
+            return [FV.D, FV.YAW]
+
+        def calculate(self, algo, mdata, fdata, st_sel):
+            selected = isinstance(st_sel, tuple) and isinstance(st_sel[1], int)
+            fdata[FV.D][st_sel] = 200.0 if selected else 20.0
+            fdata[FV.YAW][st_sel] = 315.0
+            return {FV.D: fdata[FV.D], FV.YAW: fdata[FV.YAW]}
+
+    book = foxes.ModelBook()
+    book.turbine_models["grow_rotor"] = GrowRotor()
+    book.rotor_models["rotor_edges"] = ExplicitRotor(
+        [[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]], [0.5, 0.5]
+    )
+    farm = foxes.WindFarm()
+    farm.add_turbine(foxes.Turbine([0, 0], turbine_models=["DTU10MW"]), verbosity=0)
+    farm.add_turbine(
+        foxes.Turbine([1000, 0], turbine_models=["grow_rotor", "DTU10MW"]),
+        verbosity=0,
+    )
+    algo = foxes.algorithms.Downwind(
+        farm,
+        foxes.input.states.SingleStateStates(ws=8.0, wd=270.0, ti=0.07, rho=1.225),
+        wake_models=["Jensen_linear_k007"],
+        rotor_model="rotor_edges",
+        partial_wakes="rotor_points",
+        max_wake_length_km=0.97,
+        mbook=book,
+        verbosity=0,
+    )
+    with foxes.Engine.new("numpy", verbosity=0):
+        target = algo.calc_farm(outputs="farm_results_all").isel({FC.TURBINE: 1})
+
+    # The hub stays outside the cutoff, but the refreshed rotor edge enters it.
+    assert target[FV.D].item() == 200.0
+    assert target[FV.REWS].item() < target[FV.AMB_REWS].item()
+
+
 def test_iterative_releases_each_wake_buffer_before_refreshing_rotors(monkeypatch):
     book = foxes.ModelBook()
     ground = book.ground_models["no_ground"]
