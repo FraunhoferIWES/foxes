@@ -48,6 +48,16 @@ def test_registries_and_presets_are_independent_between_books():
     assert "test_only" not in second.outputs["farm_results"].fdata_variables
 
 
+def test_iea22mw_turbine_type_uses_its_static_power_ct_curve():
+    turbine_type = ModelBook().turbine_types["IEA22MW"]
+    assert turbine_type.source == "IEA-22MW-D284-H170.csv"
+    assert (turbine_type.D, turbine_type.H, turbine_type.P_nominal) == (
+        284.0,
+        170.0,
+        22000.0,
+    )
+
+
 @pytest.mark.parametrize(
     "name, rotor_type, count, reduce",
     [

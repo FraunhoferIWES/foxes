@@ -130,6 +130,9 @@ def _populate_turbine_types(book: ModelBook, Pct_file: str | None) -> None:
     book.turbine_types["IEA15MW"] = fm.turbine_types.PCtFile(
         "IEA-15MW-D240-H150.csv", rho=1.225
     )
+    book.turbine_types["IEA22MW"] = fm.turbine_types.PCtFile(
+        "IEA-22MW-D284-H170.csv", rho=1.225
+    )
     book.turbine_types["IWT7.5MW"] = fm.turbine_types.PCtFile(
         "IWT-7d5MW-D164-H100.csv", rho=1.225
     )
