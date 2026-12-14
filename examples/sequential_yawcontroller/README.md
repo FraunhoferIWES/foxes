@@ -13,10 +13,12 @@ python3 run.py -h
 python3 run.py
 ```
 
-The default `state_turbine_plot` shows REWS against state index for the two
-controller-driven turbines. Use `--ref_xy X Y` to change the dynamic
-background reference point or `--background0` to disable it. The input wind
-speeds are used by default; `--dynamic_ws` applies the
+The default `state_turbine_plot` shows local wind direction (lines) and turbine
+yaw (crosses) in degrees against input timestamps for both turbines. The
+title shows the configured maximum yaw misalignment and yaw rate. Use
+`--ref_xy X Y` to change the dynamic background reference point or
+`--background0` to disable it. The input wind speeds are used by default;
+`--dynamic_ws` applies the
 [dyn_wakes](../dyn_wakes/README.md) wind-speed sinusoid without overriding
 the yaw controller.
 
@@ -51,7 +53,7 @@ frame counts and encoder settings; `-v 3` adds per-frame progress. `-v 0` is qui
 Use `-R/--results NAME [NAME ...]` for the calculation results (default:
 `farm_results`). `-r` remains the rotor shortcut. Use `-o/--outputs NAME [NAME ...]` for
 subsequent output models. An explicit list replaces `state_turbine_plot`;
-request it alongside an animation to get both. The REWS plot uses the
+request it alongside an animation to get both. The yaw comparison uses the
 accumulated iterator data even when `--results` requests only power.
 Results from both stages
 are printed by key, followed by their value on a new line. `-nf/--nofig` skips plots,

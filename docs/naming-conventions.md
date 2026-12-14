@@ -63,6 +63,8 @@ configuration keys, and xarray fields are compatibility-sensitive.
 
 - Modules, functions, methods, parameters, and local variables use
 	`snake_case`; classes use `PascalCase`; module constants use `UPPER_CASE`.
+- Name a workflow's sole algorithm instance `algo`. When algorithms have
+	distinct roles, prefix each name with `algo_`, as in `algo_outputs`.
 - Existing scientific/public spellings such as `MData`, `FData`, `TData`,
 	`ModelBook`, `WindFarm`, `PCtFile`, and the `FV` values remain canonical.
 - Prefix non-public implementation details with one underscore. Do not export a

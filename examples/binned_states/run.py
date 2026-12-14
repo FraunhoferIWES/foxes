@@ -150,9 +150,9 @@ def main(argv=None):
         verbosity=max(args.verbosity - 1, 0),
     )
 
-    source_algo = None
+    algo_source = None
     if args.write_nc is not None and args.read_nc is not None:
-        source_algo = foxes.algorithms.Downwind(
+        algo_source = foxes.algorithms.Downwind(
             farm,
             states=source_binned_data,
             mbook=mbook,
@@ -170,7 +170,7 @@ def main(argv=None):
         verbosity=max(args.verbosity - 1, 0),
     )
 
-    full_algo = None
+    algo_full = None
     if args.compare_full_timeseries:
         full_states = foxes.input.states.Timeseries(
             data_source=args.states,
@@ -178,7 +178,7 @@ def main(argv=None):
             var2col={FV.WS: "ws", FV.WD: "wd"},
             fixed_vars={FV.RHO: 1.225, FV.TI: 0.07},
         )
-        full_algo = foxes.algorithms.Downwind(
+        algo_full = foxes.algorithms.Downwind(
             farm,
             states=full_states,
             mbook=mbook,
@@ -190,17 +190,17 @@ def main(argv=None):
         )
 
     with engine:
-        if source_algo is not None:
+        if algo_source is not None:
             # Write the source reduction before reading the requested artifact.
-            source_algo.initialize()
-            source_algo.finalize()
+            algo_source.initialize()
+            algo_source.finalize()
 
         binned_data = (
             foxes.input.states.read_binned_data(args.read_nc)
             if args.read_nc is not None
             else source_binned_data
         )
-        algo = foxes.algorithms.Downwind(
+        algo_binned = foxes.algorithms.Downwind(
             farm,
             states=binned_data,
             mbook=mbook,
@@ -211,7 +211,7 @@ def main(argv=None):
             verbosity=max(args.verbosity - 1, 0),
         )
         # Keep result keys even when only one model is selected.
-        results = algo.calc_farm(outputs=args.results, ret_dict=True)
+        results = algo_binned.calc_farm(outputs=args.results, ret_dict=True)
         if args.verbosity > 1:
             for key, data in results.items():
                 print(f"\n{key}:\n{data}")
@@ -219,26 +219,26 @@ def main(argv=None):
         # Independent output calls allow different point grids.
         output_results = {}
         for name in args.outputs:
-            data = algo.calc_outputs(
+            data = algo_binned.calc_outputs(
                 outputs=name, farm_results=results.get("farm_results"), ret_dict=True
             )
             if args.verbosity > 1:
                 for key, value in data.items():
                     print(f"\n{key}:\n{value}")
             output_results.update(data)
-        if full_algo is not None:
+
+        # Compare with the unbinned timeseries using the same output selections.
+        if algo_full is not None:
             if args.verbosity > 1:
                 print("\nFull timeseries:")
-            # Keep result keys even when only one model is selected.
-            results = full_algo.calc_farm(outputs=args.results, ret_dict=True)
+            results = algo_full.calc_farm(outputs=args.results, ret_dict=True)
             if args.verbosity > 1:
                 for key, data in results.items():
                     print(f"\n{key}:\n{data}")
 
-            # Independent output calls allow different point grids.
             output_results = {}
             for name in args.outputs:
-                data = full_algo.calc_outputs(
+                data = algo_full.calc_outputs(
                     outputs=name,
                     farm_results=results.get("farm_results"),
                     ret_dict=True,

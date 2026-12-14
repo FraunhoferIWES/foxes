@@ -1,10 +1,12 @@
 ## FOXES commit: c4744bd7bd3a4f163a5744fd6c5ce3b0be818a21
 
 import argparse
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
 import foxes
+import foxes.constants as FC
 import foxes.variables as FV
 
 
@@ -168,8 +170,11 @@ def main(argv=None):
         print("Running example: sequential_yawcontroller")
 
     mbook = foxes.models.ModelBook()
-    mbook.outputs["state_turbine_plot"] = foxes.models.outputs.StateTurbinePlot(
-        turbines=[0, 1], show=True
+    mbook.outputs["state_turbine_plot"] = foxes.models.outputs.StateTurbineTable(
+        variables=[FV.WD, FV.YAW],
+        isel={FC.TURBINE: [0, 1]},
+        image_only=True,
+        result_name_map={"result": "state_turbine_plot"},
     )
     # Preserve the yaw-controller flow field, rotor indicators and labels.
     for suffix in ("gif", "mp4"):
@@ -278,7 +283,7 @@ def main(argv=None):
     )
     """
 
-    algo = foxes.algorithms.Sequential(
+    algo_sequential = foxes.algorithms.Sequential(
         farm,
         states=states,
         rotor_model=args.rotor,
@@ -309,12 +314,12 @@ def main(argv=None):
 
     # run all states sequentially:
     with engine:
-        for r in algo:
+        for r in algo_sequential:
             if args.verbosity > 1:
-                print(algo.index)
+                print(algo_sequential.index)
 
     # Reuse the accumulated iterator data for collector and farm-only outputs.
-    processor = foxes.algorithms.Downwind(
+    algo_outputs = foxes.algorithms.Downwind(
         farm,
         states,
         wake_models=[],
@@ -322,33 +327,61 @@ def main(argv=None):
         verbosity=max(args.verbosity - 1, 0),
     )
     with engine:
+        # Collect the requested results together, then process each output separately.
         result_models = [
             mbook.outputs[name]
             for name in args.results
             if not isinstance(mbook.outputs[name], foxes.models.outputs.FlowAnimation)
         ]
-        results = processor.calc_outputs(
-            outputs=result_models, farm_results=algo.farm_results, ret_dict=True
-        )
-        if args.verbosity > 1:
-            for key, data in results.items():
-                print(f"\n{key}:\n{data}")
-        for name in args.outputs:
-            output = mbook.outputs[name]
-            if isinstance(output, foxes.models.outputs.FlowAnimation):
-                continue
-            output_results = processor.calc_outputs(
-                outputs=name,
+        output_names = [
+            name
+            for name in args.outputs
+            if not isinstance(mbook.outputs[name], foxes.models.outputs.FlowAnimation)
+        ]
+        farm_results = algo_sequential.farm_results
+        for selection in (result_models, *output_names):
+            output_results = algo_outputs.calc_outputs(
+                outputs=selection,
                 farm_results=(
-                    algo.farm_results
-                    if isinstance(output, foxes.models.outputs.StateTurbinePlot)
-                    and not args.nofig
-                    else results.get("farm_results")
+                    algo_sequential.farm_results
+                    if selection == "state_turbine_plot"
+                    else farm_results
                 ),
                 ret_dict=True,
             )
-            if args.verbosity > 1:
-                for key, data in output_results.items():
+            if selection is result_models:
+                farm_results = output_results.get(FC.FARM_RESULTS)
+
+            for key, data in output_results.items():
+                if key == "state_turbine_plot":
+                    # Compare the controller's yaw with local wind direction in time.
+                    times = data[FC.STATE].to_numpy()
+                    fig, ax = plt.subplots()
+                    try:
+                        for turbine in (0, 1):
+                            trace = data.isel({FC.TURBINE: turbine})
+                            ax.plot(times, trace[FV.WD], label=f"WD turbine {turbine}")
+                            ax.scatter(
+                                times,
+                                trace[FV.YAW],
+                                label=f"YAW turbine {turbine}",
+                                marker="x",
+                                s=15,
+                            )
+                        ax.set(
+                            xlabel="Time step",
+                            ylabel="Degrees",
+                            title=(
+                                f"max_yawm = {args.max_yawm} deg, "
+                                f"max_yaw_rate = {args.max_yaw_rate} deg/s"
+                            ),
+                        )
+                        ax.legend()
+                        plt.show()
+                    finally:
+                        plt.close(fig)
+                    data = ax
+                if args.verbosity > 1:
                     print(f"\n{key}:\n{data}")
 
 

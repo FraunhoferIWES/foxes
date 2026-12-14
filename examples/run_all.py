@@ -141,7 +141,12 @@ def isolated_example(path, nofig):
 
 
 def run_example(
-    path: str | Path, nofig: bool = False, quick: bool = False, verbosity: int = 0
+    path: str | Path,
+    nofig: bool = False,
+    quick: bool = False,
+    verbosity: int = 0,
+    *,
+    step: int | None = None,
 ) -> int | None:
     """Execute one README-selected command without subprocesses or source artifacts.
 
@@ -161,6 +166,9 @@ def run_example(
     verbosity
         Example output level when the README command omits ``-v`` or
         ``--verbosity``. The runner always announces the run or skip.
+    step
+        Zero-based restart index in the filtered example list. ``None`` omits
+        the index when running a single example directly.
 
     Returns
     -------
@@ -169,13 +177,14 @@ def run_example(
     """
     path = Path(path).resolve()
     args = command(path, quick)
+    prefix = f"[{step}] " if step is not None else ""
     if not quick:
         reason = _normal_skip_reason(path, args)
         if reason is not None:
-            print(f"Skipping example {path.name}: {reason}")
+            print(f"{prefix}Skipping example {path.name}: {reason}")
             return None
 
-    print(f"Example {path.name}: {' '.join(args)}")
+    print(f"{prefix}Example {path.name}: {' '.join(args)}")
     with isolated_example(path, nofig) as work:
         if quick:
             _load(ROOT / "_quick_inputs.py").prepare_inputs(work, path.name)
@@ -227,18 +236,21 @@ def run_example(
 
 def run(args):
     """Run selected examples once, report skips, or list the selection."""
-    selected = [
+    examples = [
         path
         for path in example_dirs()
         if not any(key in path.name for key in args.exclude)
         and (args.include is None or any(key in path.name for key in args.include))
-    ][args.step :]
+    ]
+    selected = list(enumerate(examples))[args.step :]
     n_skipped = 0
-    for path in selected:
+    for step, path in selected:
         if args.dry or args.Dry:
             print(path.name if args.Dry else path)
         else:
-            result = run_example(path, args.nofig, args.quick, args.verbosity)
+            result = run_example(
+                path, args.nofig, args.quick, args.verbosity, step=step
+            )
             if result is None:
                 n_skipped += 1
     if not (args.dry or args.Dry):
@@ -252,7 +264,13 @@ def parse_args(argv=None):
     parser.add_argument("-e", "--exclude", nargs="+", default=[])
     parser.add_argument("-d", "--dry", action="store_true")
     parser.add_argument("-D", "--Dry", action="store_true")
-    parser.add_argument("-s", "--step", type=int, default=0)
+    parser.add_argument(
+        "-s",
+        "--step",
+        type=int,
+        default=0,
+        help="Resume at the printed zero-based index (with the same filters)",
+    )
     parser.add_argument(
         "-nf", "--nofig", action="store_true", help="Do not show figures"
     )

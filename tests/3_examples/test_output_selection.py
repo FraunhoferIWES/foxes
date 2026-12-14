@@ -297,9 +297,34 @@ def test_ambiguous_commands_rejected(tmp_path, content):
 
 def test_one_dispatch_per_example(monkeypatch):
     calls = []
-    monkeypatch.setattr(RUNNER, "run_example", lambda *args: calls.append(args[0]))
+    monkeypatch.setattr(
+        RUNNER, "run_example", lambda path, *args, step: calls.append((step, path))
+    )
     RUNNER.main(["--quick", "--nofig"])
-    assert calls == RUNNER.example_dirs()
+    assert calls == list(enumerate(RUNNER.example_dirs()))
+
+
+@pytest.mark.parametrize(
+    "step, expected",
+    [("1", [(1, "keep_b"), (2, "keep_c")]), ("-1", [(2, "keep_c")])],
+)
+def test_run_info_keeps_restart_steps_after_filtering(
+    tmp_path, monkeypatch, capsys, step, expected
+):
+    """Report each example's restart step before applying the starting offset."""
+    for name in ("ignore", "keep_a", "keep_ab_excluded", "keep_b", "keep_c"):
+        path = tmp_path / name
+        path.mkdir()
+        (path / "README.md").write_text("<!-- run-all: python run.py -->\n")
+        (path / "run.py").write_text("def main(args):\n    return\n")
+    monkeypatch.setattr(RUNNER, "example_dirs", lambda: sorted(tmp_path.iterdir()))
+
+    RUNNER.main(["--include", "keep", "--exclude", "excluded", "-s", step, "--nofig"])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:-1] == [
+        f"[{index}] Example {name}: python run.py" for index, name in expected
+    ]
 
 
 @pytest.mark.parametrize("failure", [False, True])

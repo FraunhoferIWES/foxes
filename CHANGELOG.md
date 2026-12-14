@@ -1394,6 +1394,9 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Examples:
   - The timeseries example compares Downwind and Iterative with the same
     unsmoothed thrust curve.
+  - Standardized algorithm variable names across the Python examples.
+  - The aggregate example runner prints zero-based restart indices for
+    `-s/--step` in run and skip messages.
 - Documentation:
   - Clarified the source comments for when Downwind recomputes incoming wakes.
 - Bug fixes:
@@ -1402,6 +1405,9 @@ This major version introduces the concept of `Engines` which handle the chunking
     time and refreshes the rotors after combining all wake effects.
   - The `Niayifar` model-book preset uses Betz induction to match the
     reference Gaussian velocity deficit.
+  - The `sequential_yawcontroller` example again plots wind direction and
+    turbine yaw against timestamps instead of rotor-effective wind speed
+    against state index.
 - Performance:
   - Eager farm and point engines refill a bounded chunk queue as workers finish,
     while merging results in state and target order.
