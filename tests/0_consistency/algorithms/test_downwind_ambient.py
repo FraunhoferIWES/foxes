@@ -5,6 +5,7 @@ import xarray as xr
 import foxes
 import foxes.constants as FC
 import foxes.variables as FV
+from foxes.core import TData
 from foxes.models.outputs import FarmResultsOutput
 
 
@@ -123,3 +124,50 @@ def test_waked_points_require_farm_results(ambient_algorithm):
     with foxes.Engine.new("single", verbosity=0):
         with pytest.raises(ValueError, match="without farm results"):
             ambient_algorithm.calc_points(None, np.array([[800.0, 0.0, 90.0]]))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_downwind_wakes_use_combined_source_conditions(reverse, monkeypatch):
+    # The cutoff isolates the A-to-B and B-to-C wakes.
+    farm = foxes.WindFarm()
+    for x in (0.0, 630.0, 1260.0):
+        farm.add_turbine(
+            foxes.Turbine([x, 0.0], H=90.0, D=126.0, turbine_models=["NREL5MW"]),
+            verbosity=0,
+        )
+    states = foxes.input.states.SingleStateStates(ws=8.0, wd=270.0, ti=0.08, rho=1.225)
+    wake_models = ["Niayifar", "IECTI2019_max"]
+    if reverse:
+        wake_models.reverse()
+    algo = foxes.algorithms.Downwind(
+        farm,
+        states,
+        wake_models=wake_models,
+        rotor_model="centre",
+        partial_wakes="rotor_points",
+        max_wake_length_km=0.8,
+        verbosity=0,
+    )
+
+    # A needs a target subset; B can use its existing slice to reach C.
+    get_subset = TData.get_targets_subset
+
+    def partial_only(self, selection):
+        np.testing.assert_array_equal(selection, [True, False])
+        return get_subset(self, selection)
+
+    with foxes.Engine.new("single", verbosity=0):
+        with monkeypatch.context() as patch:
+            patch.setattr(TData, "get_targets_subset", partial_only)
+            farm_results = algo.calc_farm(outputs="farm_results_all")
+
+        # Point evaluation uses the final CT, TI and REWS of B to wake C.
+        point_results = algo.calc_points(farm_results, np.array([[1260.0, 0.0, 90.0]]))
+
+    assert farm_results[FV.TI].isel(turbine=1).item() > 0.08
+    assert farm_results[FV.REWS].isel(turbine=1).item() < 8.0
+    for farm_var, point_var in ((FV.REWS, FV.WS), (FV.TI, FV.TI)):
+        np.testing.assert_allclose(
+            farm_results[farm_var].isel(turbine=2),
+            point_results[point_var].isel(point=0),
+        )

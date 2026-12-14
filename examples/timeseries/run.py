@@ -127,7 +127,8 @@ def main(argv=None):
     )
 
     Algo = foxes.algorithms.Iterative if args.iterative else foxes.algorithms.Downwind
-    algo_kwargs = {"max_it": None} if args.iterative else {}
+    # Use the same thrust curve in both modes so the example compares solvers.
+    algo_kwargs = {"mod_cutin": {"modify_ct": False}} if args.iterative else {}
     algo = Algo(
         farm,
         states=states,

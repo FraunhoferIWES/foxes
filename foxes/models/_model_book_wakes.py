@@ -416,7 +416,7 @@ def _populate_gaussian_wakes(book: ModelBook) -> None:
         k_1=0.3837,
         k_0=0.003678,
         ti_var=FV.TI,
-        induction="Madsen",
+        induction="Betz",
     )
     _add_wind_factory(
         book,

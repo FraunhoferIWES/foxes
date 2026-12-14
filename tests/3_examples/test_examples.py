@@ -69,6 +69,51 @@ def test_example(example, monkeypatch, capsys):
     assert {path.relative_to(example) for path in example.rglob("*")} == before
 
 
+def test_timeseries_downwind_and_iterative_match_at_four_decimals(
+    monkeypatch, tmp_path
+):
+    # The middle turbine drops below cut-in while the last one still produces power.
+    states = tmp_path / "states.csv"
+    layout = tmp_path / "layout.csv"
+    times = pd.date_range("2020-01-01", periods=2, freq="h")
+    pd.DataFrame({"ws": [4.2, 7.0], "wd": 270.0, "ti": 0.08}, index=times).to_csv(
+        states
+    )
+    pd.DataFrame(
+        dict(
+            index=range(3),
+            label=["A", "B", "C"],
+            x=[0.0, 420.0, 840.0],
+            y=0.0,
+            subfarm="farm",
+            cluster="cluster",
+        )
+    ).to_csv(layout, index=False)
+
+    result_name = "mean_total_farm_results"
+    calculate = foxes.algorithms.Downwind.calc_farm
+    collected = []
+
+    def collect(self, *args, **kwargs):
+        result = calculate(self, *args, **kwargs)
+        if isinstance(result, dict) and result_name in result:
+            collected.append(result[result_name])
+        return result
+
+    monkeypatch.setattr(foxes.algorithms.Downwind, "calc_farm", collect)
+    module = RUNNER._load(EXAMPLES / "timeseries" / "run.py")
+    options = ["-e", "numpy", "-nf", "-R", "total_results_analysis_mean", "-v", "0"]
+    options.extend(["-s", str(states), "-l", str(layout)])
+    module.main(options)
+    module.main([*options, "--it"])
+
+    downwind, iterative = collected
+    assert 0.0 < downwind[FV.EFF].item() < 1.0
+    np.testing.assert_array_equal(
+        downwind.to_array().values.round(4), iterative.to_array().values.round(4)
+    )
+
+
 def test_yawed_wake_marks_rotors_at_custom_spacing(monkeypatch, tmp_path):
     """Verify visible rotor artists in both flow views of the real example."""
     module = RUNNER._load(EXAMPLES / "yawed_wake" / "run.py")

@@ -13,6 +13,16 @@ python3 run.py -h
 python3 run.py
 ```
 
+To compare the mean farm analysis from Downwind and Iterative without plots:
+
+```console
+uv run run.py -nf -R total_results_analysis_mean
+uv run run.py -nf -R total_results_analysis_mean --it
+```
+
+The example uses the same unsmoothed thrust curve in both modes so the comparison
+isolates the solver. The library's Iterative defaults are unchanged.
+
 ## Select outputs
 
 Use `-R/--results` with one or more calculation output names.

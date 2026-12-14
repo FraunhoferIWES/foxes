@@ -10,11 +10,12 @@ locations.
 Choose an algorithm
 -------------------
 
-* **Downwind** evaluates turbines from upstream to downstream in one sweep.
-  Start here for standard wake calculations.
+* **Downwind** evaluates turbines in one sweep. For standard downwind wakes,
+  it combines all incoming wake effects at each turbine before using that
+  turbine's updated conditions to calculate wakes farther downstream.
 * **Iterative** repeats the farm calculation until it converges or reaches
-  the iteration limit. Use it for blockage (induction) models, which can
-  also affect upstream turbines.
+  the iteration limit. Use it when combining downwind wakes with blockage
+  (induction) models that affect upstream turbines.
 * **Sequential** gives you one state's results at a time. Use it when your
   workflow needs to act on each state before moving to the next.
 

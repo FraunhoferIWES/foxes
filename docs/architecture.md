@@ -326,6 +326,12 @@ Algorithms own assembly and ordering of model chains. They prepare data,
 delegate chunk execution to an engine, and reconstruct ordered xarray results.
 Models must not select a parallel backend or depend on a concrete engine.
 
+Downwind combines all wake-model results at each turbine before using its
+updated conditions as a wake source. All models must propagate in the same
+direction for this single sweep. Iterative uses the incoming farm state for
+all wake contributions in a pass, accumulating one wake model at a time before
+updating turbine results. It supports mixed propagation directions.
+
 Engines own chunk-store detachment and reattachment. After worker cleanup they
 reattach the supplied cache even on failure, merging worker updates on success.
 Shared-cache mutations are not rolled back. Iterative retains its explicit

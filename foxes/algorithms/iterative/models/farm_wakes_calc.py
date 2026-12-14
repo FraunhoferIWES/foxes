@@ -3,18 +3,15 @@ from __future__ import annotations
 
 import numpy as np
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from foxes.core import FarmDataModel
+from foxes.core import FarmDataModel, TData
 import foxes.constants as FC
 import foxes.variables as FV
 
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
-    from foxes.core.data import FData, MData, TData
-    from foxes.core.ground_model import GroundModel
-    from foxes.core.partial_wakes_model import PartialWakesModel
-    from foxes.core.wake_model import WakeModel
+    from foxes.core.data import FData, MData
     from .urelax import URelax
 
 
@@ -76,25 +73,26 @@ class FarmWakesCalculation(FarmDataModel):
         self, algo: Algorithm, mdata: MData, fdata: FData
     ) -> dict[str, np.ndarray]:
         """
-        The main model calculation.
+        Calculate one farm wake iteration for a state chunk.
 
-        This function is executed on a single chunk of data,
-        all computations should be based on numpy arrays.
+        Wake contributions use the same incoming farm data for every model.
+        Accumulate one wake model at a time, then evaluate turbine results
+        after combining all model contributions.
 
         Parameters
         ----------
         algo
-            The calculation algorithm
+            The calculation algorithm.
         mdata
-            The model data
+            The model data for the chunk.
         fdata
-            The farm data
+            The farm data in downwind order, updated in place.
 
         Returns
         -------
         results
-            The resulting data, keys: output variable str.
-            Values with shape (n_states, n_turbines)
+            Farm data keyed by output variable, with shape
+            ``(n_states, n_turbines)``.
 
         """
 
@@ -117,8 +115,7 @@ class FarmWakesCalculation(FarmDataModel):
         # generate all wake evaluation points
         # (n_states, n_order, n_rpoints)
         pwake2tdata = {}
-        pwake2wmodels = {}
-        for wname, wmodel in algo.wake_models.items():
+        for wname in algo.wake_models:
             pwake = algo.partial_wakes[wname]
             if pwake.name not in pwake2tdata:
                 wmodels = [
@@ -129,20 +126,15 @@ class FarmWakesCalculation(FarmDataModel):
                 pwake2tdata[pwake.name] = pwake.get_initial_tdata(
                     algo, mdata, fdata, amb_res, rwghts, wmodels
                 )
-                pwake2wmodels[pwake.name] = wmodels
 
         def _contribute(
-            gmodel: GroundModel,
-            pwake: PartialWakesModel,
-            tdatap: Any,
-            wdeltas: dict[str, np.ndarray],
-            variables: list[str],
-            s: Any,
+            wdeltas: dict[str, np.ndarray], oi: int, target_slice: slice
         ) -> None:
-            """Helper function for contribution of wake deltas to wake results"""
+            """Accumulate one source's contribution for the current wake model."""
 
             # grab target slice:
-            tdata = tdatap.get_slice(variables, s)
+            s = np.s_[:, target_slice]
+            tdata = cast(TData, tdatap.get_slice([FC.STATE, FC.TARGET], s))
             wdelta = {v: d[s] for v, d in wdeltas.items()}
 
             # reduce to targets within max wake length, if applicable:
@@ -170,103 +162,70 @@ class FarmWakesCalculation(FarmDataModel):
                 for v in wdelta0.keys():
                     wdelta0[v][:, tsel, ...] = wdelta[v]
 
-        def _evaluate(
-            gmodel: GroundModel,
-            tdata: TData,
-            rwghts: np.ndarray,
-            wake_res: dict[str, np.ndarray],
-            wdeltas: dict[str, np.ndarray],
-            oi: int,
-            wmodel: WakeModel,
-            pwake: PartialWakesModel,
-        ) -> None:
-            """Helper function for data evaluation at turbines"""
+        def _refresh_rotor(oi: int) -> None:
+            """Refresh the ambient rotor while preserving combined wake effects."""
             nonlocal weights
-            wres = gmodel.finalize_farm_wakes(
+
+            res = controller.calculate(
+                algo, mdata, fdata, pre_rotor=True, downwind_index=oi
+            )
+            if self.urelax is not None:
+                res = self.urelax.calculate(algo, mdata, fdata, res)
+            fdata.update(res)
+            previous = {v: d[:, oi].copy() for v, d in amb_res.items()}
+            res = rotor.calculate(
                 algo,
                 mdata,
                 fdata,
-                tdata,
-                rwghts,
-                wdeltas,
-                wmodel,
-                oi,
-                pwake,
+                downwind_index=oi,
+                rpoint_weights=rwghts,
+                store=True,
             )
-            for v, d in wres.items():
-                if v in wake_res:
-                    wake_res[v][:, oi] += d
-
-            if controller.has_pre_rotor_models:
-                res = controller.calculate(
-                    algo, mdata, fdata, pre_rotor=True, downwind_index=oi
-                )
-                if self.urelax is not None:
-                    res = self.urelax.calculate(algo, mdata, fdata, res)
-                fdata.update(res)
-                previous = {v: d[:, oi].copy() for v, d in amb_res.items()}
-                res = rotor.calculate(
-                    algo,
-                    mdata,
-                    fdata,
-                    downwind_index=oi,
-                    rpoint_weights=rwghts,
-                    store=True,
-                )
-                fdata.update(res)
-                for v, ambient in previous.items():
-                    refreshed = amb_res[v][:, oi]
-                    if not np.array_equal(ambient, refreshed, equal_nan=True):
-                        wake_res[v][:, oi] = refreshed + (wake_res[v][:, oi] - ambient)
-                weights = algo.get_from_chunk_store(FC.WEIGHT_RES, mdata=mdata)
-                wmdls = pwake2wmodels[pwake.name]
-                pwake.update_tdata(
-                    algo, mdata, fdata, tdata, amb_res, rwghts, wmdls, oi
-                )
+            fdata.update(res)
+            for v, ambient in previous.items():
+                refreshed = amb_res[v][:, oi]
+                if not np.array_equal(ambient, refreshed, equal_nan=True):
+                    wake_res[v][:, oi] = refreshed + (wake_res[v][:, oi] - ambient)
+            weights = algo.get_from_chunk_store(FC.WEIGHT_RES, mdata=mdata)
 
         wake_res = deepcopy(amb_res)
         n_turbines = mdata.n_turbines
         assert n_turbines is not None
+
+        # Reuse the incoming farm state and keep only one model's deltas at a time.
         for wname, wmodel in algo.wake_models.items():
             pwake = algo.partial_wakes[wname]
             gmodel = algo.ground_models[wname]
             tdatap = pwake2tdata[pwake.name]
             wdeltas = pwake.new_wake_deltas(algo, mdata, fdata, tdatap, wmodel)
-
             for oi in range(n_turbines):
                 if oi > 0:
-                    _contribute(
-                        gmodel,
-                        pwake,
-                        tdatap,
-                        wdeltas,
-                        [FC.STATE, FC.TARGET],
-                        np.s_[:, :oi],
-                    )
+                    _contribute(wdeltas, oi, slice(oi))
 
                 if oi < n_turbines - 1:
-                    _contribute(
-                        gmodel,
-                        pwake,
-                        tdatap,
-                        wdeltas,
-                        [FC.STATE, FC.TARGET],
-                        np.s_[:, oi + 1 :],
-                    )
+                    _contribute(wdeltas, oi, slice(oi + 1, None))
 
             for oi in range(n_turbines):
-                _evaluate(
-                    gmodel,
+                wres = gmodel.finalize_farm_wakes(
+                    algo,
+                    mdata,
+                    fdata,
                     tdatap,
                     rwghts,
-                    wake_res,
                     wdeltas,
-                    oi,
                     wmodel,
+                    oi,
                     pwake,
                 )
+                for v in wres:
+                    if v in wake_res:
+                        wake_res[v][:, oi] += wres[v]
+                del wres
+            del wdeltas
 
-            del pwake, tdatap, wdeltas
+        if algo.wake_models and controller.has_pre_rotor_models:
+            for oi in range(n_turbines):
+                _refresh_rotor(oi)
 
         wake_res[FV.WEIGHT] = weights
         rotor.eval_rpoint_results(algo, mdata, fdata, wake_res, rwghts, set_wd=False)

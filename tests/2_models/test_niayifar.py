@@ -11,6 +11,8 @@ from foxes.input.yaml.windio.read_attributes import _read_wind_deficit, _read_tu
 from foxes.models.wake_models.wind import Bastankhah2014
 from foxes.utils import Dict
 
+from _model_smoke_helpers import _engine, _farm, _mbook_with_ttype
+
 
 def test_niayifar_model_book_defaults():
     wake_model = foxes.models.ModelBook().wake_models["Niayifar"]
@@ -20,6 +22,35 @@ def test_niayifar_model_book_defaults():
     assert wake_model.wake_k._k_1 == 0.3837
     assert wake_model.wake_k._k_0 == 0.003678
     assert wake_model.wake_k.ti_var == FV.TI
+
+
+def test_niayifar_matches_reference_velocity_deficit():
+    mbook, turbine_type = _mbook_with_ttype()
+    farm = _farm([turbine_type], n_turbines=1)
+    ws, ti = 8.0, 0.08
+    states = foxes.input.states.SingleStateStates(ws=ws, wd=270.0, ti=ti, rho=1.225)
+    algo = foxes.algorithms.Downwind(
+        farm, states, wake_models=["Niayifar"], mbook=mbook, verbosity=0
+    )
+
+    with _engine("numpy"):
+        farm_results = algo.calc_farm()
+        diameter = farm_results[FV.D].values.item()
+        radial_offsets = np.array([0.0, 0.5])
+        points = np.array(
+            [[[7 * diameter, r * diameter, 90.0] for r in radial_offsets]]
+        )
+        point_results = algo.calc_points(farm_results, points)
+
+    # Niayifar and Porté-Agel (2016), equations (3)–(5) and (15).
+    ct = farm_results[FV.CT].values.item()
+    root = np.sqrt(1 - ct)
+    growth = 0.3837 * ti + 0.003678
+    sigma_over_d = 7 * growth + 0.2 * np.sqrt((1 + root) / (2 * root))
+    deficit = (1 - np.sqrt(1 - ct / (8 * sigma_over_d**2))) * np.exp(
+        -0.5 * (radial_offsets / sigma_over_d) ** 2
+    )
+    np.testing.assert_allclose(point_results[FV.WS].values, ws * (1 - deficit[None, :]))
 
 
 def test_niayifar_windio_defaults():

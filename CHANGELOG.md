@@ -1380,6 +1380,19 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.4
 
+- Bug fixes:
+  - Downwind combines incoming wakes from all active models before using a
+    turbine as a wake source. Iterative retains one wake-model buffer at a
+    time and refreshes the rotors after combining all wake effects.
+  - Downwind avoids copying wake data when all candidate targets are within
+    the maximum wake length.
+  - The `Niayifar` model-book preset uses Betz induction to match the
+    reference Gaussian velocity deficit.
+- Documentation:
+  - Clarified the source comments for when Downwind recomputes incoming wakes.
+- Examples:
+  - The timeseries example compares Downwind and Iterative with the same
+    unsmoothed thrust curve.
 - Tests:
   - Expanded TurbOPark reference checks to both complete Orsted example farms,
     including mixed turbine types, spatial inflow and default rotor averaging.

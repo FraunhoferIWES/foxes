@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from weakref import ref
 
 import numpy as np
 import pandas as pd
@@ -8,7 +9,6 @@ from scipy.integrate import quad
 import foxes
 import foxes.constants as FC
 import foxes.variables as FV
-from foxes.algorithms.downwind.models import farm_wakes_calc
 from foxes.core import FData, MData, TData
 from foxes.models.rotor_models import (
     CentreRotor,
@@ -161,40 +161,30 @@ def test_sequential_yaw_history_follows_turbine_identity():
 
 
 @pytest.mark.parametrize(
-    "rotor_model, partial_wakes, lateral_distance, yaw_change_pass",
+    "rotor_model, partial_wakes, lateral_distance",
     [
-        ("horizontal2", ["grid16", "rotor_points", "grid16"], distance, wake_pass)
-        for distance in (85, 2000)
-        for wake_pass in (1, 2, 3)
-    ]
-    + [
-        ("centre", ["rotor_points", "rotor_points"], 85, 2),
-        ("centre", ["grid16", "rotor_points"], 85, 2),
-        ("horizontal2", ["centre", "centre"], 85, 2),
+        ("horizontal2", ["grid16"], 85),
+        ("horizontal2", ["grid16", "rotor_points", "grid16"], 85),
+        ("horizontal2", ["grid16", "rotor_points", "grid16"], 2000),
+        ("centre", ["rotor_points", "rotor_points"], 85),
+        ("centre", ["grid16", "rotor_points"], 85),
+        ("horizontal2", ["centre", "centre"], 85),
     ],
 )
 def test_downwind_uses_refreshed_ambient_rotor_samples(
-    rotor_model, partial_wakes, lateral_distance, yaw_change_pass, monkeypatch
+    rotor_model, partial_wakes, lateral_distance, monkeypatch
 ):
-    class WakePassYaw(foxes.core.TurbineModel):
+    class WakeTargetYaw(foxes.core.TurbineModel):
         def __init__(self, initial_yaw):
             super().__init__()
             self.initial_yaw = initial_yaw
-            self.wake_pass = 0
 
         def output_farm_vars(self, algo):
             return [FV.YAW]
 
         def calculate(self, algo, mdata, fdata, st_sel):
-            if (
-                isinstance(st_sel, tuple)
-                and isinstance(st_sel[1], int)
-                and fdata[FV.YAW][st_sel].size
-            ):
-                self.wake_pass += 1
-            fdata[FV.YAW][st_sel] = (
-                300.0 if self.wake_pass >= yaw_change_pass else self.initial_yaw
-            )
+            selected = isinstance(st_sel, tuple) and isinstance(st_sel[1], int)
+            fdata[FV.YAW][st_sel] = 300.0 if selected else self.initial_yaw
             return {FV.YAW: fdata[FV.YAW]}
 
     class VaryingSpeed(foxes.input.states.StatesTable):
@@ -216,12 +206,12 @@ def test_downwind_uses_refreshed_ambient_rotor_samples(
         "Bastankhah2014_linear_k004",
         "Bastankhah2014_linear_k006",
         "Bastankhah2014_linear_k008",
-    ][:yaw_change_pass]
+    ][: len(partial_wakes)]
     results, contributions = [], []
     with foxes.Engine.new("numpy", verbosity=0):
         for initial_yaw in (270.0, 300.0):
             book = foxes.ModelBook()
-            book.turbine_models["wake_yaw"] = WakePassYaw(initial_yaw)
+            book.turbine_models["wake_yaw"] = WakeTargetYaw(initial_yaw)
             ground = book.ground_models["no_ground"]
             contribute = ground.contribute_to_farm_wakes
             count = []
@@ -237,7 +227,7 @@ def test_downwind_uses_refreshed_ambient_rotor_samples(
                 states,
                 rotor_model=rotor_model,
                 mbook=book,
-                partial_wakes=partial_wakes[:yaw_change_pass],
+                partial_wakes=partial_wakes,
                 wake_models=wakes,
                 max_wake_length_km=1.5,
                 verbosity=0,
@@ -265,45 +255,71 @@ def test_downwind_uses_refreshed_ambient_rotor_samples(
         assert refreshed[FV.REWS].item() < refreshed[FV.AMB_REWS].item()
 
 
-@pytest.mark.parametrize("variable, expected_copies", [(FV.YAWM, 0), (FV.X, 1)])
-def test_downwind_snapshots_only_for_declared_pose_updates(
-    variable, expected_copies, monkeypatch
-):
-    class RotorWithExtraInput(CentreRotor):
-        def input_variables(self):
-            return [*super().input_variables(), variable]
-
-    copies = []
-    deepcopy = farm_wakes_calc.deepcopy
-
-    def record_copy(data):
-        copies.append(data.n_turbines)
-        return deepcopy(data)
-
-    monkeypatch.setattr(farm_wakes_calc, "deepcopy", record_copy)
+def test_iterative_releases_each_wake_buffer_before_refreshing_rotors(monkeypatch):
     book = foxes.ModelBook()
-    book.rotor_models["extra_input"] = RotorWithExtraInput()
-    set_var = foxes.models.turbine_models.SetFarmVars()
-    set_var.add_var(variable, np.array([[0.0, 500.0 if variable == FV.X else 10.0]]))
-    book.turbine_models["set_var"] = set_var
+    ground = book.ground_models["no_ground"]
+    partial = book.partial_wakes["rotor_points"]
+    rotor = book.rotor_models["centre"]
+    finalize = ground.finalize_farm_wakes
+    new_wake_deltas = partial.new_wake_deltas
+    calculate = rotor.calculate
+    events = []
+    buffers = []
+
+    def record_allocation(*args):
+        assert all(buffer() is None for buffer in buffers)
+        new = new_wake_deltas(*args)
+        buffers.extend(ref(delta) for delta in new.values())
+        events.append(("allocate", args[-1].name))
+        return new
+
+    def record_finalize(*args):
+        wmodel, downwind_index, _ = args[-3:]
+        events.append((wmodel.name, downwind_index))
+        return finalize(*args)
+
+    def record_calculate(*args, **kwargs):
+        if kwargs.get("downwind_index") is not None:
+            assert all(buffer() is None for buffer in buffers)
+            events.append(("rotor", kwargs["downwind_index"]))
+        return calculate(*args, **kwargs)
+
+    monkeypatch.setattr(ground, "finalize_farm_wakes", record_finalize)
+    monkeypatch.setattr(partial, "new_wake_deltas", record_allocation)
+    monkeypatch.setattr(rotor, "calculate", record_calculate)
+    set_yawm = foxes.models.turbine_models.SetFarmVars()
+    set_yawm.add_var(FV.YAWM, np.array([[0.0, 10.0]]))
+    book.turbine_models["set_yawm"] = set_yawm
     farm = foxes.WindFarm()
     for x in (0.0, 500.0):
         farm.add_turbine(
-            foxes.Turbine([x, 0], turbine_models=["set_var", "DTU10MW"]), verbosity=0
+            foxes.Turbine([x, 0], turbine_models=["set_yawm", "yawm2yaw", "DTU10MW"]),
+            verbosity=0,
         )
+    wake_models = ["Bastankhah2014_linear_k004", "IECTI2019_max"]
     with foxes.Engine.new("numpy", verbosity=0):
-        algo = foxes.algorithms.Downwind(
+        algo = foxes.algorithms.Iterative(
             farm,
             foxes.input.states.SingleStateStates(ws=8.0, wd=270.0, ti=0.07, rho=1.225),
             mbook=book,
-            rotor_model="extra_input",
-            wake_models=["Bastankhah2014_linear_k004", "Bastankhah2014_linear_k006"],
+            partial_wakes="rotor_points",
+            wake_models=wake_models,
+            max_it=0,
             verbosity=0,
         )
-        results = algo.calc_farm(outputs="farm_results_all")
+        algo.calc_farm()
 
-    assert len(copies) == expected_copies
-    assert results[FV.REWS].values[0, 1] < results[FV.AMB_REWS].values[0, 1]
+    first, second = wake_models
+    assert events == [
+        ("allocate", first),
+        (first, 0),
+        (first, 1),
+        ("allocate", second),
+        (second, 0),
+        (second, 1),
+        ("rotor", 0),
+        ("rotor", 1),
+    ]
 
 
 @pytest.mark.parametrize("n_points", [1, 2])
