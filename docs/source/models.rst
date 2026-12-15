@@ -65,6 +65,8 @@ Turbine types
 Turbine type models define rotor diameter and hub height, and provide thrust coefficient and power yield depending on rotor equivalent quantities.
 They are either chosen from the provided static data by their model name (e.g. *DTU10MW*),
 or added to the model book.
+Use ``IEA22MW`` in ``turbine_models`` to select the bundled IEA 22 MW reference
+turbine with a 284 m rotor diameter and 170 m hub height.
 
 Power and thrust lookups can use different corrected speeds without changing
 the rotor model's reported REWS. ``P_nominal`` uses ``P_unit``, like the power

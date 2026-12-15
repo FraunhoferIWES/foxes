@@ -13,6 +13,7 @@ annotated-types==0.8.0
 anyio==4.16.0
     # via
     #   httpx
+    #   httpx2
     #   jupyter-server
 appdirs==1.4.4
     # via sphinx-immaterial
@@ -32,7 +33,9 @@ astroid==4.4.1 ; python_full_version >= '3.11'
     # via sphinx-autoapi
 asttokens==3.0.2
     # via stack-data
-async-lru==2.4.0
+async-lru==2.4.0 ; python_full_version < '3.11'
+    # via jupyterlab
+async-lru==2.5.0 ; python_full_version >= '3.11'
     # via jupyterlab
 attrs==26.1.0
     # via
@@ -47,7 +50,7 @@ babel==2.19.0
     #   sphinx
 beautifulsoup4==4.15.0
     # via nbconvert
-bleach==6.4.0
+bleach==6.4.0 ; python_full_version < '3.11'
     # via nbconvert
 cdo==1.6.1
     # via foxes
@@ -122,7 +125,7 @@ deprecated==3.0.1 ; python_full_version >= '3.12'
     # via pymoo
 dill==0.4.1
     # via multiprocess
-distlib==0.4.4
+distlib==0.4.5
     # via virtualenv
 distributed==2026.11.0
     # via
@@ -154,7 +157,7 @@ filelock==4.1.0 ; python_full_version < '3.11'
     #   python-discovery
     #   ray
     #   virtualenv
-filelock==4.3.3 ; python_full_version >= '3.11'
+filelock==4.6.1 ; python_full_version >= '3.11'
     # via
     #   python-discovery
     #   ray
@@ -167,7 +170,7 @@ fonttools==4.65.0 ; python_full_version < '3.11'
     # via matplotlib
 fonttools==4.69.1 ; python_full_version >= '3.11'
     # via matplotlib
-foxes-opt==0.9.3
+foxes-opt==0.9.4
     # via foxes
 fqdn==1.6.0
     # via jsonschema
@@ -181,22 +184,31 @@ graphemeu==0.7.2
     # via alive-progress
 greenlet==3.5.6 ; python_full_version < '3.11' and (platform_machine == 'AMD64' or platform_machine == 'WIN32' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'ppc64le' or platform_machine == 'win32' or platform_machine == 'x86_64')
     # via sqlalchemy
-h11==0.16.0
-    # via httpcore
-h5netcdf==1.8.3
+h11==0.16.0 ; python_full_version < '3.11' or sys_platform != 'emscripten'
+    # via
+    #   httpcore
+    #   httpcore2
+h5netcdf==1.9.0
     # via foxes
 h5py==3.16.0
     # via foxes
-httpcore==1.0.9
+httpcore==1.0.9 ; python_full_version < '3.11'
     # via httpx
-httpx==0.29.0
+httpcore2==2.18.1 ; python_full_version >= '3.11' and sys_platform != 'emscripten'
+    # via httpx2
+httpx==0.29.0 ; python_full_version < '3.11'
     # via jupyterlab
+httpx2==2.18.1 ; python_full_version >= '3.11'
+    # via jupyterlab
+httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
+    # via httpx2
 identify==2.6.20
     # via pre-commit
-idna==3.21
+idna==3.22
     # via
     #   anyio
     #   httpx
+    #   httpx2
     #   jsonschema
     #   requests
 imagesize==2.0.1
@@ -251,7 +263,7 @@ isoduration==20.11.0
     # via jsonschema
 iwopy==1.0.0
     # via foxes-opt
-jedi==0.20.1
+jedi==0.20.2
     # via ipython
 jinja2==3.1.6
     # via
@@ -281,7 +293,7 @@ jupyter-builder==1.3.0 ; python_full_version < '3.11'
     # via
     #   jupyterlab
     #   notebook
-jupyter-builder==1.3.1 ; python_full_version >= '3.11'
+jupyter-builder==1.4.0 ; python_full_version >= '3.11'
     # via
     #   jupyterlab
     #   notebook
@@ -310,7 +322,7 @@ jupyter-events==0.12.1
     # via jupyter-server
 jupyter-lsp==2.3.1
     # via jupyterlab
-jupyter-server==2.21.1
+jupyter-server==2.21.2
     # via
     #   jupyter-lsp
     #   jupyterlab
@@ -319,14 +331,19 @@ jupyter-server==2.21.1
     #   notebook-shim
 jupyter-server-terminals==0.5.4
     # via jupyter-server
-jupyterlab==4.6.7
+jupyterlab==4.6.7 ; python_full_version < '3.11'
+    # via
+    #   foxes
+    #   jupyter
+    #   notebook
+jupyterlab==4.7.0 ; python_full_version >= '3.11'
     # via
     #   foxes
     #   jupyter
     #   notebook
 jupyterlab-pygments==0.3.0
     # via nbconvert
-jupyterlab-server==2.28.1
+jupyterlab-server==2.29.0
     # via
     #   jupyterlab
     #   notebook
@@ -415,7 +432,12 @@ nbclient==0.11.0
     #   myst-nb
     #   nbconvert
     #   nbmake
-nbconvert==7.17.2
+nbconvert==7.17.2 ; python_full_version < '3.11'
+    # via
+    #   foxes
+    #   jupyter
+    #   jupyter-server
+nbconvert==7.18.0 ; python_full_version >= '3.11'
     # via
     #   foxes
     #   jupyter
@@ -442,7 +464,9 @@ netcdf4==1.7.5.1.post1 ; python_full_version >= '3.11'
     #   foxes-opt
 nodeenv==1.12.0
     # via pre-commit
-notebook==7.6.6
+notebook==7.6.6 ; python_full_version < '3.11'
+    # via jupyter
+notebook==7.7.0 ; python_full_version >= '3.11'
     # via jupyter
 notebook-shim==0.2.4
     # via
@@ -554,7 +578,7 @@ pandas==3.1.2 ; python_full_version >= '3.11'
     #   xarray
 pandocfilters==1.5.1
     # via nbconvert
-parso==0.8.7
+parso==0.8.8
     # via jedi
 partd==1.4.2
     # via dask
@@ -583,7 +607,7 @@ platformdirs==4.12.4 ; python_full_version < '3.11'
     #   pint
     #   pooch
     #   virtualenv
-platformdirs==4.14.9 ; python_full_version >= '3.11'
+platformdirs==4.15.1 ; python_full_version >= '3.11'
     # via
     #   jupyter-core
     #   moocore
@@ -604,7 +628,7 @@ prompt-toolkit==3.0.53
     # via
     #   ipython
     #   jupyter-console
-protobuf==7.36.2
+protobuf==7.37.0
     # via ray
 psutil==7.2.2
     # via
@@ -676,7 +700,7 @@ python-dateutil==4.0.0 ; python_full_version >= '3.11'
     #   jupyter-client
     #   matplotlib
     #   pandas
-python-discovery==1.9.10
+python-discovery==1.9.14
     # via virtualenv
 python-json-logger==4.2.0
     # via jupyter-events
@@ -687,7 +711,7 @@ pywinpty==3.1.2 ; os_name == 'nt'
     #   jupyter-server
     #   jupyter-server-terminals
     #   terminado
-pyyaml==6.0.4
+pyyaml==6.0.5
     # via
     #   dask
     #   distributed
@@ -782,7 +806,7 @@ sortedcontainers==2.4.0
     # via distributed
 soupsieve==2.10 ; python_full_version < '3.11.5'
     # via beautifulsoup4
-soupsieve==4.1.4 ; python_full_version >= '3.11.5'
+soupsieve==4.1.5 ; python_full_version >= '3.11.5'
     # via beautifulsoup4
 sphinx==8.1.3 ; python_full_version < '3.11'
     # via
@@ -838,11 +862,15 @@ tabulate==0.10.0
     # via jupyter-cache
 tblib==3.2.2
     # via distributed
-terminado==0.18.1
+terminado==0.18.1 ; python_full_version < '3.11'
     # via
     #   jupyter-server
     #   jupyter-server-terminals
-tinycss2==1.5.1
+terminado==0.19.0 ; python_full_version >= '3.11'
+    # via
+    #   jupyter-server
+    #   jupyter-server-terminals
+tinycss2==1.5.1 ; python_full_version < '3.11'
     # via bleach
 tomli==2.5.0 ; python_full_version < '3.11'
     # via
@@ -896,6 +924,12 @@ traitlets==5.16.1
     #   nbclient
     #   nbconvert
     #   nbformat
+truststore==0.10.5 ; python_full_version >= '3.11' and sys_platform != 'emscripten'
+    # via
+    #   httpcore2
+    #   httpx2
+turbohtml==1.17.3 ; python_full_version >= '3.11'
+    # via nbconvert
 typing-extensions==4.16.0
     # via
     #   anyio
@@ -905,6 +939,7 @@ typing-extensions==4.16.0
     #   exceptiongroup
     #   flexcache
     #   flexparser
+    #   httpx2
     #   ipython
     #   jupyter-client
     #   jupyterlab
@@ -929,17 +964,17 @@ tzdata==2026.6
     #   python-dateutil
 uri-template==1.3.0
     # via jsonschema
-urllib3==2.8.0
+urllib3==2.8.1
     # via requests
 utm==0.9.0
     # via foxes
-virtualenv==21.16.0
+virtualenv==21.18.1
     # via pre-commit
 wcwidth==0.9.6
     # via prompt-toolkit
 webcolors==25.10.0
     # via jsonschema
-webencodings==0.6.1
+webencodings==0.6.1 ; python_full_version < '3.11'
     # via
     #   bleach
     #   tinycss2

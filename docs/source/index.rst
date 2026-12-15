@@ -2,20 +2,16 @@
 .. image:: ../../Logo_FOXES.svg
     :align: center
 
-.. versionchanged:: 1.10.3
-    Set horizontal and vertical sampling counts independently for grid rotors
-    and partial wakes. For example, select ``grid_n3_m5`` for three columns
-    and five rows. See :ref:`rotor-models` for setup.
+.. versionchanged:: 1.10.4
+    Bug fixes and performance improvements.
 
-.. versionchanged:: 1.10.2
-    Replace ``LevelRotor`` with ``VerticalLineRotor`` and use
-    ``vertical<N>`` instead of ``level<N>`` in the model book. Use
-    ``horizontal<N>`` to sample across the rotor at hub height.
+.. versionchanged:: 1.10.4
+    Dataset-backed inflow in ``fly`` and ``lazy`` modes reuses input fields
+    when sampling at hubs and rotors. See :ref:`ambient-inflow-states`.
 
-.. versionadded:: 1.10.2
-    Supply your own rotor sampling points and weights with
-    :py:class:`~foxes.models.rotor_models.explicit.ExplicitRotor`. See
-    :ref:`rotor-models` for setup.
+.. versionadded:: 1.10.4
+    Select ``IEA22MW`` to use the bundled IEA 22 MW reference turbine.
+    See :ref:`turbine-types`.
 
 Welcome to FOXES
 ================

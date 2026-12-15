@@ -369,6 +369,12 @@ and `test`. The first versions that address all findings, Pillow 13.0.0 and
 Tornado 6.6.1, require Python 3.11 or newer. This remains a release blocker
 for those extras on Python 3.10; no exception has been approved.
 
+The 2026-12-15 pre-release audit checked 636 stable, non-yanked versions
+admitted by 42 direct dependencies. It confirmed the same two blockers and
+found no affected releases for the other direct dependencies. The all-extras
+export still resolves to affected versions of Pillow and Tornado on Python
+3.10.
+
 These declarations do not replace an audit of a resolved environment: transitive
 dependencies, native libraries, and later advisories remain outside this check.
 

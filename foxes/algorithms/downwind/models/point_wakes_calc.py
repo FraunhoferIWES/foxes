@@ -113,31 +113,31 @@ class PointWakesCalculation(PointDataModel):
         tdata: TData,
         downwind_index: int | None = None,
     ) -> dict[str, np.ndarray]:
-        """
-        The main model calculation.
+        """Calculate point wakes for one chunk.
 
-        This function is executed on a single chunk of data,
-        all computations should be based on numpy arrays.
+        When a maximum wake length is configured, a source contributes to
+        a target only if at least one of its points is within that distance
+        in at least one state of the chunk.
 
         Parameters
         ----------
         algo
-            The calculation algorithm
+            The calculation algorithm.
         mdata
-            The model data
+            The chunk's model data.
         fdata
-            The farm data
+            The source turbine data in downwind order.
         tdata
-            The target point data
+            The target point data, updated in place with wake effects.
         downwind_index
-            The index in the downwind order of the wake
-            causing turbine
+            The source turbine's downwind index. Use ``None`` to include
+            all source turbines.
 
         Returns
+        -------
         results
-            The resulting data, keys: output variable str.
-            Values with shape
-            (n_states, n_targets, n_tpoints)
+            Point data keyed by output variable, with dimensions
+            ``(FC.STATE, FC.TARGET, FC.TPOINT)``.
 
         """
 

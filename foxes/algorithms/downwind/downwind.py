@@ -39,12 +39,12 @@ if TYPE_CHECKING:
 
 
 class Downwind(Algorithm):
-    """
-    The downwind algorithm.
+    """Single-sweep wind farm calculation.
 
-    The turbines are evaluated once, in the order
-    that is calculated by the provided `TurbineOrder`
-    object.
+    The wake frame determines the turbine order. Each turbine receives the
+    combined effects of all incoming wakes before its updated conditions are
+    used as a wake source. Use ``Iterative`` for wake models that propagate
+    in different directions.
     """
 
     def __init__(

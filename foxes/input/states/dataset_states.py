@@ -213,12 +213,10 @@ class DatasetStates(States):
             Uniform values for output variables, instead
             of reading from data
         load_mode
-            The load mode, choices: preload, lazy, fly.
-            preload loads all data during initialization,
-            lazy lazy-loads the data using dask, and fly
-            reads only states index and weights during initialization
-            and then opens the relevant files again within
-            the chunk calculation
+            ``preload`` loads the selected inputs during initialization.
+            ``lazy`` defers field loading through Dask. ``fly`` prepares
+            spatial support and state metadata during initialization and
+            opens the relevant files again during chunk calculations.
         time_format
             The datetime parsing format string
         bounds_extra_space

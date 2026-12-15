@@ -280,9 +280,17 @@ Ambient inflow NetCDF
 * ``NEWAStates`` reads NEWA-format WRF NetCDF with dimensions
   ``(time, height, south_north, west_east)`` for wind fields and auxiliary
   latitude and longitude arrays ``XLAT`` and ``XLON`` on the horizontal grid.
+  Supply ``fixed_vars={"TI": 0.08}`` for a constant turbulence intensity of
+  8%. The input then does not need a ``TKE`` field unless you request it
+  separately.
 * ``WeibullSectors`` reads ``Weibull_A``, ``Weibull_k`` and ``weight`` along
   a ``WD`` coordinate. Use ``var2ncvar`` to map different names. Provide
   speed-bin edges via ``ws_bins`` or a ``WS`` coordinate of bin centres.
+
+For large dataset-backed inputs, ``load_mode="fly"`` reads wind fields as
+each chunk needs them, while ``load_mode="lazy"`` uses Dask-backed arrays.
+Both reuse loaded fields for the same states within a chunk, while still
+interpolating separately at each set of evaluation points.
 
 In-memory field inputs
 ^^^^^^^^^^^^^^^^^^^^^^

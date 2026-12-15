@@ -1381,15 +1381,14 @@ This major version introduces the concept of `Engines` which handle the chunking
 ## v1.10.4
 
 - Inputs:
-  - `NEWAStates` no longer reads or validates TKE when TI is supplied as a
-    fixed variable. Other WRF input fields remain subject to normal validation.
-  - Dataset-backed states in `fly` and `lazy` modes reuse prepared input
-    fields across hub and rotor sampling within a worker chunk.
+  - Dataset-backed states in `fly` and `lazy` modes reuse loaded fields
+    across hub and rotor sampling. File-backed `fly` runs also read less
+    data at startup and locate the files for each chunk directly.
 - Data:
-  - Added the default `IEA22MW` turbine type using the
-    `IEA-22MW-D284-H170.csv` power/ct curve.
+  - Added the bundled `IEA22MW` reference turbine and its power and thrust
+    curves.
 - Examples:
-  - The timeseries example compares Downwind and Iterative with the same
+  - The timeseries example compares the two algorithms with the same
     unsmoothed thrust curve.
   - Standardized algorithm variable names across the Python examples.
   - The aggregate example runner prints zero-based restart indices for
@@ -1397,35 +1396,30 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Tests:
   - Expanded TurbOPark reference checks to both complete Orsted example farms,
     including mixed turbine types, spatial inflow and default rotor averaging.
+- Packaging:
+  - Updated package author and maintainer metadata.
 - Bug fixes:
-  - Downwind combines incoming wakes from all active models before using a
-    turbine as a wake source. Iterative retains one wake-model buffer at a
-    time and refreshes the rotors after combining all wake effects.
+  - `Downwind` now combines incoming wakes from all active models before
+    using a turbine as a wake source, so no model sees partially updated
+    inflow.
+  - `NEWAStates` accepts WRF inputs without TKE when TI is fixed and TKE
+    is not otherwise requested.
   - The `Niayifar` model-book preset uses Betz induction to match the
     reference Gaussian velocity deficit.
   - The `sequential_yawcontroller` example again plots wind direction and
     turbine yaw against timestamps instead of rotor-effective wind speed
     against state index.
 - Performance:
-  - Gaussian rotor lookups skip table queries for widths already covered by
-    the analytical large-sigma limit.
-  - NEWA reuses the full-grid linear interpolation triangulation within a
-    worker chunk on supporting SciPy versions, without reusing interpolated
-    wind values.
-  - Dataset readers in `fly` mode seek directly to each chunk's first file
-    and no longer load all first-file fields just to set up spatial support
-    when no custom NetCDF preprocessor is configured.
-  - Eager farm and point engines refill a bounded chunk queue as workers finish,
-    while merging results in state and target order.
-  - Isolated workers omit new rotor intermediates from finalized Downwind
-    farm results' chunk caches, preserving point-wake history.
-  - `RotorWD` projects wake coordinates directly, reducing temporary memory
-    and calculation time without changing wake deflection.
-  - `DynamicWakes` uses smaller projection temporaries, and `SeqDynamicWakes`
-    searches for the nearest trace point in bounded distance blocks.
-  - Farm and point calculations check the maximum wake length in bounded
-    blocks and avoid copying wake buffers when all candidate targets are in range.
-  - Farm calculations use hub distances to skip exact cutoff checks for
-    rotor grids that are definitely in or out of range.
+  - Eager farm and point engines keep workers busy as chunks finish while
+    preserving result order and bounding the number of buffered chunks.
+  - `Iterative` uses less memory when combining multiple wake models.
+    Single-sweep farm runs with isolated workers also retain less rotor data
+    after finalization while preserving wake history for point calculations.
+  - Gaussian rotor lookups skip table queries in the analytical large-width
+    limit. NEWA linear interpolation reuses its full-grid geometry where
+    supported by SciPy.
+  - `RotorWD`, `DynamicWakes`, and `SeqDynamicWakes` use less temporary
+    memory when computing wake coordinates. Maximum wake length checks
+    also use less time and memory in farm and point calculations.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4](https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4)
