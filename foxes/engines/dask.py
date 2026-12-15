@@ -8,8 +8,8 @@ from contextlib import ExitStack
 import sys
 from typing import TYPE_CHECKING, Any
 
-from foxes.core import Engine, MData
 from foxes.config import config
+from foxes.core import Engine, MData
 from foxes.utils import import_module
 from foxes.utils.shared_data import (
     decode_shared_extra_data,
@@ -230,38 +230,26 @@ class DaskProcessRunner(ProcessEngineRunner):
         results
             Output payload mapping, or ``None`` when no output is selected.
         chunk_store
-            This chunk's caches, including entries created by the output.
+            This chunk's retained caches, as in :meth:`ProcessEngineRunner.run`.
         """
         # Distributed workers may run several tasks in one process or thread pool.
         algo = deepcopy(algo)
         if utm_zone is not None:
             config.set_utm_zone(*utm_zone)
-
-        algo.reset_chunk_store(chunk_store.copy())
         mdata = self._recombine_mdata_with_shared(mdata, shared)
-        mdata = self._resolve_data_container(mdata)
-        fdata = self._resolve_data_container(fdata)
-        tdata = self._resolve_data_container(tdata)
-        cpars = self._resolve_nested_value(cpars)
-        fdata, _ = self._apply_prev_farm_results(algo, mdata, fdata)
-
-        model_results: dict[str, Any] | None
-        if model is None:
-            model_results = None
-        elif tdata is None:
-            model_results = model.calculate(algo, mdata, fdata, **cpars)
-        else:
-            model_results = model.calculate(algo, mdata, fdata, tdata, **cpars)
-        results = (
-            output.calculate(algo, mdata, fdata, tdata, model_results)
-            if output is not None
-            else None
+        return super().run(
+            algo,
+            model,
+            self._resolve_data_container(mdata),
+            self._resolve_data_container(fdata),
+            self._resolve_data_container(tdata),
+            output,
+            shared=None,
+            chunk_store=chunk_store,
+            chunk_key=chunk_key,
+            out_dims=out_dims,
+            **self._resolve_nested_value(cpars),
         )
-
-        # Keep model caches available through scientific output evaluation.
-        chunk_store = algo.reset_chunk_store()
-        cstore = {chunk_key: chunk_store[chunk_key]} if chunk_key in chunk_store else {}
-        return results, cstore
 
 
 class DaskEngine(ProcessEngine):

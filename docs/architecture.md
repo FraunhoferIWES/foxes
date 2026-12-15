@@ -352,6 +352,11 @@ Engines own chunk-store detachment and reattachment. After worker cleanup they
 reattach the supplied cache even on failure, merging worker updates on success.
 Shared-cache mutations are not rolled back. Iterative retains its explicit
 full-state cache snapshot restoration after selected-state passes.
+For finalized Downwind farm runs, isolated workers omit new rotor points, rotor
+weights and ambient rotor fields and weights from the cache they return. The
+fields remain available during wake and chunk-output calculation. Cache entries
+already retained by the caller, other cache fields (including wake history for
+point calculations), shared chunk stores and unfinalized passes are unchanged.
 Engines also bracket selected outputs with `set_running()` and
 `unset_running()`, using the calculation's state selection and a parent-owned
 stash. Outputs remain running through result finalization; their configuration

@@ -1417,6 +1417,8 @@ This major version introduces the concept of `Engines` which handle the chunking
     when no custom NetCDF preprocessor is configured.
   - Eager farm and point engines refill a bounded chunk queue as workers finish,
     while merging results in state and target order.
+  - Isolated workers omit new rotor intermediates from finalized Downwind
+    farm results' chunk caches, preserving point-wake history.
   - `RotorWD` projects wake coordinates directly, reducing temporary memory
     and calculation time without changing wake deflection.
   - `DynamicWakes` uses smaller projection temporaries, and `SeqDynamicWakes`

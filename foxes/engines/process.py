@@ -8,6 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import resource_tracker
 from typing import TYPE_CHECKING, Any
 
+import foxes.constants as FC
 from foxes.config import config
 from foxes.core import EngineRunner, FData, MData
 from foxes.utils.shared_data import (
@@ -217,6 +218,8 @@ class ProcessEngineRunner(EngineRunner):
             Output payload mapping, or ``None`` when no output is selected.
         chunk_store
             This chunk's caches, including entries created by the output.
+            A finalized Downwind run omits rotor intermediates not already
+            present in the incoming cache.
         """
 
         if utm_zone is not None:  # needed in some cases for mpi engine TODO investigate
@@ -224,6 +227,15 @@ class ProcessEngineRunner(EngineRunner):
         algo.reset_chunk_store(chunk_store.copy())
 
         mdata = self._recombine_mdata_with_shared(mdata, shared)
+        rotor_fields = {
+            FC.ROTOR_POINTS,
+            FC.ROTOR_WEIGHTS,
+            FC.AMB_ROTOR_RES,
+            FC.WEIGHT_RES,
+        }
+        drop_rotor_cache = mdata.extra_data.get(
+            "_drop_rotor_cache", False
+        ) and rotor_fields.isdisjoint(chunk_store.get(chunk_key, ()))
 
         fdata, _ = self._apply_prev_farm_results(algo, mdata, fdata)
 
@@ -246,10 +258,20 @@ class ProcessEngineRunner(EngineRunner):
                 model_results=model_results,
             )
 
-        # Scientific outputs may still need or extend this chunk's wake caches.
-        chunk_store = algo.reset_chunk_store()
-        cstore = {chunk_key: chunk_store[chunk_key]} if chunk_key in chunk_store else {}
-        return results, cstore
+        # Keep intermediates available through chunk output evaluation.
+        cache = algo.reset_chunk_store().get(chunk_key)
+        if cache is None:
+            return results, {}
+        if drop_rotor_cache and not rotor_fields.isdisjoint(cache):
+            cache = {
+                name: value for name, value in cache.items() if name not in rotor_fields
+            }
+            cache["dims"] = {
+                name: dims
+                for name, dims in cache["dims"].items()
+                if name not in rotor_fields
+            }
+        return results, {chunk_key: cache}
 
 
 class ProcessEngine(PoolEngine):

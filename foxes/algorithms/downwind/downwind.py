@@ -822,6 +822,9 @@ class Downwind(Algorithm):
             Skip wake effects and calculate ambient results only.
         finalize
             Finalize initialized models and the algorithm after calculation.
+            Isolated workers omit new rotor intermediates from the returned
+            chunk cache. Farm results and wake history for point calculations
+            are unaffected.
         clear_mem
             Remove loaded model data when launching the run and finalize
             afterward, even if ``finalize`` is false.
@@ -908,6 +911,8 @@ class Downwind(Algorithm):
         self.print("\nFarm variables:", ", ".join(self.farm_vars))
 
         # run main calculation:
+        if finalize:
+            extra_data = {**extra_data, "_drop_rotor_cache": True}
         results = super().calc_farm(
             mlist,
             model_data,

@@ -283,11 +283,11 @@ def test_farm_and_point_output_backend_parity(backend):
         pytest.importorskip(module)
 
     # Compare both chunk axes and previous farm data against synchronous execution.
-    algo = _algorithm()
     points = np.array([[800.0, 0.0, 90.0], [1000.0, 0.0, 90.0], [1200.0, 0.0, 90.0]])
+    reference_algo = _algorithm()
     with foxes.Engine.new("single", verbosity=0):
-        reference = algo.calc_farm(outputs="farm_results_all")
-        point_reference = algo.calc_points(reference, points)
+        reference = reference_algo.calc_farm(outputs="farm_results_all")
+        point_reference = reference_algo.calc_points(reference, points)
     options = (
         {"cluster_pars": {"dashboard_address": None}}
         if backend == "local_cluster"
@@ -301,11 +301,58 @@ def test_farm_and_point_output_backend_parity(backend):
         verbosity=0,
         **options,
     ):
+        algo = _algorithm()
         results = algo.calc_farm(outputs="farm_results_all")
+        if backend in (
+            "process",
+            "multiprocess",
+            "dask",
+            "local_cluster",
+            "ray",
+            "mpi",
+        ):
+            assert algo.chunk_store
+            assert all(
+                FC.ROTOR_POINTS not in cache for cache in algo.chunk_store.values()
+            )
         point_results = algo.calc_points(results, points)
         assert algo.calc_farm(outputs=None) == {}
     xr.testing.assert_allclose(results, reference)
     xr.testing.assert_allclose(point_results, point_reference)
+
+
+class _RotorCacheOutput(FarmResultsOutput):
+    def calculate(self, algo, mdata, fdata, tdata, model_results, chunk_results=None):
+        points = algo.get_from_chunk_store(FC.ROTOR_POINTS, mdata)
+        algo.add_to_chunk_store("rotor_height", points[:, 0, 0, 2], (FC.STATE,), mdata)
+        return super().calculate(
+            algo, mdata, fdata, tdata, model_results, chunk_results
+        )
+
+
+@pytest.mark.parametrize(
+    "algorithm, finalize",
+    [
+        ("Downwind", True),
+        ("Downwind", False),
+        ("Iterative", True),
+    ],
+)
+def test_farm_workers_retain_only_needed_rotor_cache(algorithm, finalize):
+    algo = _algorithm(algorithm)
+    rotor_fields = {FC.ROTOR_POINTS, FC.ROTOR_WEIGHTS, FC.AMB_ROTOR_RES, FC.WEIGHT_RES}
+    with foxes.Engine.new("process", n_procs=2, chunk_size_states=2, verbosity=0):
+        algo.calc_farm(outputs=_RotorCacheOutput(), finalize=finalize)
+        if not finalize:
+            # A later finalized run must not invalidate previously retained entries.
+            algo.calc_farm(outputs=_RotorCacheOutput(), finalize=True)
+
+    assert len(algo.chunk_store) == 2
+    expected_fields = set() if algorithm == "Downwind" and finalize else rotor_fields
+    for cache in algo.chunk_store.values():
+        assert rotor_fields.intersection(cache) == expected_fields
+        assert rotor_fields.intersection(cache["dims"]) == expected_fields
+        np.testing.assert_array_equal(cache["rotor_height"], [90.0, 90.0])
 
 
 @pytest.mark.parametrize("backend", ["numpy", "single", "threads", "process"])
