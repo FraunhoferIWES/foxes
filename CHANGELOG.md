@@ -1423,3 +1423,7 @@ This major version introduces the concept of `Engines` which handle the chunking
     also use less time and memory in farm and point calculations.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4](https://github.com/FraunhoferIWES/foxes/compare/v1.10.3...v1.10.4)
+
+## v1.10.5
+
+**Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5](https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5)
