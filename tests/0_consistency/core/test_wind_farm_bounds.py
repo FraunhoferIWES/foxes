@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import foxes
+import foxes.constants as FC
 from foxes.config.conf import Config
 from foxes.utils import to_lonlat
 
@@ -40,6 +41,46 @@ def test_cross_zone_turbines_share_projection(
     assert farm.utm_zone == expected_zone
     assert np.linalg.norm(xy[1] - xy[0]) == pytest.approx(distance, abs=2)
     np.testing.assert_allclose(to_lonlat(xy), lonlat, atol=2e-7, rtol=0)
+
+
+def _project_turbine_row(longitude):
+    """Project three turbines placed along the 52N parallel."""
+    farm = foxes.WindFarm(input_is_lonlat=True, utm_zone="from_farm")
+    for offset in (0.0, 0.01, 0.02):
+        point = np.array([longitude + offset, 52.0])
+        farm.add_turbine(foxes.Turbine(point), verbosity=0)
+
+    xy = np.stack([turbine.xy for turbine in farm.turbines])
+    east, north = xy[-1] - xy[0]
+
+    return farm.utm_zone, np.degrees(np.arctan2(north, east))
+
+
+def test_reset_utm_zone_lets_each_farm_select_its_zone(farm_config):
+    # The configured zone takes precedence until it is cleared.
+    assert _project_turbine_row(9.0)[0] == "32U"
+    zone, rotation = _project_turbine_row(14.5)
+    assert zone == "32U"
+    assert rotation == pytest.approx(4.3, abs=0.1)
+
+    # After the reset, the eastern farm is projected in its native zone.
+    farm_config.reset_utm_zone()
+    assert not farm_config.utm_zone_set
+    assert FC.UTM_ZONE not in farm_config
+    zone, rotation = _project_turbine_row(14.5)
+    assert zone == "33U"
+    assert rotation == pytest.approx(-0.4, abs=0.1)
+    assert farm_config[FC.UTM_ZONE] == (33, "U")
+
+    # A farm back in the west needs its own reset.
+    farm_config.reset_utm_zone()
+    assert _project_turbine_row(9.0)[0] == "32U"
+
+
+def test_reset_utm_zone_without_configured_zone(farm_config):
+    farm_config.reset_utm_zone()
+
+    assert not farm_config.utm_zone_set
 
 
 def test_geographic_farm_rejects_conflicting_explicit_projection(farm_config):

@@ -1426,4 +1426,8 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.5
 
+- Core:
+  - Added `config.reset_utm_zone()`, so that scripts calculating several
+    independent farms can select the UTM zone separately for each farm.
+
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5](https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5)

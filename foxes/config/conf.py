@@ -200,6 +200,29 @@ class Config(Dict):
             self.__utml = letter
             super().__setitem__(FC.UTM_ZONE, (number, letter))
 
+    def reset_utm_zone(self) -> None:
+        """
+        Clear the configured UTM zone.
+
+        Call this between independent calculations in one process, so that the
+        next wind farm or states object can select its own zone. Without the
+        reset, the zone of the first calculation stays configured and takes
+        precedence over ``utm_zone="from_farm"``.
+
+        Finish working with the previous farm and its results first. Their
+        projected coordinates are only valid in the zone that is cleared here.
+
+        Examples
+        --------
+        >>> for lonlat in farm_layouts:
+        ...     config.reset_utm_zone()
+        ...     farm = WindFarm(input_is_lonlat=True, utm_zone="from_farm")
+
+        """
+        self.__utmn = None
+        self.__utml = None
+        self.pop(FC.UTM_ZONE, None)
+
 
 config = Config()
 """Foxes configurational data object
