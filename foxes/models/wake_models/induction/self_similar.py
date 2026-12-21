@@ -138,6 +138,57 @@ class SelfSimilar(TurbineInductionModel):
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
 
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Invert the radial profile at the upstream axial-deficit cutoff.
+
+        Use the centreline amplitude and half-width of the active model,
+        including the 2020 variant.
+
+        Parameters
+        ----------
+        x, D
+            Nonpositive wake-frame distances and corresponding rotor diameters,
+            in metres.
+        ct_max
+            Thrust cap for the centreline amplitude.
+        ti_max, k_max, amb_ti_min, sigmas
+            Unused downstream growth bounds and Gaussian cutoff.
+        deficit_fraction
+            Minimum axial deficit as a fraction of inflow wind speed.
+
+        Returns
+        -------
+        radius
+            One upstream axial-deficit radius in metres per sample.
+        """
+        induction = self.induction
+        assert not isinstance(induction, str)
+        x_R = 2 * x / D
+        # Both self-similar corrections preserve monotonicity in Ct on [0, 1].
+        effective_ct = self._effective_ct(np.full_like(x_R, ct_max), x_R)
+        bound = induction.ct2a_upper_bound(effective_ct)
+        if bound is None:
+            return np.full_like(x, np.inf)
+        amplitude = bound * self._mu(x_R)
+        out = np.zeros_like(x)
+        active = amplitude > deficit_fraction
+        t = (np.log(amplitude[active]) - np.log(deficit_fraction)) / self.alpha
+        # arccosh(exp(t)), without forming the potentially large exponential.
+        shape = t + np.log1p(np.sqrt(-np.expm1(-2 * t)))
+        out[active] = D[active] * self._r_half(x_R[active]) * shape / (2 * self.beta)
+        return out
+
     def new_wake_deltas(
         self, algo: Algorithm, mdata: MData, fdata: FData, tdata: TData
     ) -> dict[str, np.ndarray]:
@@ -183,15 +234,28 @@ class SelfSimilar(TurbineInductionModel):
         """Helper function: define mu (eqn 11 from [1])"""
         return 1 + (x_R / np.sqrt(1 + x_R**2))
 
-    def _a0(self, ct: np.ndarray, x_R: np.ndarray) -> np.ndarray:
-        """Helper function: define a0 with gamma factor, eqn 8 from [2]"""
-        induction = self.induction
-        assert not isinstance(induction, str)
-        return induction.ct2a(self.gamma * ct)
+    def _effective_ct(self, ct: np.ndarray, x_R: np.ndarray) -> np.ndarray:
+        """Apply the constant thrust correction from equation 8 of reference [2].
+
+        Parameters
+        ----------
+        ct
+            Source thrust coefficients.
+        x_R
+            Axial distances in units of rotor radius, unused by this correction.
+
+        Returns
+        -------
+        effective_ct
+            Corrected thrust coefficients with the shape of ``ct``.
+        """
+        return self.gamma * ct
 
     def _a(self, ct: np.ndarray, x_R: np.ndarray) -> np.ndarray:
         """Helper function: define axial shape function (eqn 11 from [1])"""
-        return self._a0(ct, x_R) * self._mu(x_R)
+        induction = self.induction
+        assert not isinstance(induction, str)
+        return induction.ct2a(self._effective_ct(ct, x_R)) * self._mu(x_R)
 
     def _r_half(self, x_R: np.ndarray) -> np.ndarray:
         """Helper function: using eqn 13 from [2]"""
@@ -347,8 +411,21 @@ class SelfSimilar2020(SelfSimilar):
     https://www.sciencedirect.com/science/article/pii/S0960148123007620
     """
 
-    def _a0(self, ct: np.ndarray, x_R: np.ndarray) -> np.ndarray:
-        """Helper function: define a0 with gamma factor, eqn 8 from [2]"""
+    def _effective_ct(self, ct: np.ndarray, x_R: np.ndarray) -> np.ndarray:
+        """Apply the distance-dependent thrust correction from reference [2].
+
+        Parameters
+        ----------
+        ct
+            Source thrust coefficients.
+        x_R
+            Axial distances in units of rotor radius, aligned with ``ct``.
+
+        Returns
+        -------
+        effective_ct
+            Corrected thrust coefficients with the shape of ``ct``.
+        """
 
         x_new = np.minimum(np.maximum(-1 * np.abs(x_R), -6), -1)
         x_m1 = np.asarray(-1.0)
@@ -369,9 +446,7 @@ class SelfSimilar2020(SelfSimilar):
 
         gamma = c * far_gamma + (1 - c) * near_gamma
 
-        induction = self.induction
-        assert not isinstance(induction, str)
-        return induction.ct2a(gamma * ct)
+        return gamma * ct
 
     def _r_half(self, x_R: np.ndarray) -> np.ndarray:
         """Helper function: define induction zone half radius (eqn 13)"""

@@ -1426,4 +1426,13 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.5
 
+- Add a chunk-local `WakeModel.get_envelope()` radius function to all built-in
+  wake models. Custom models can omit envelope support; calling `get_envelope()`
+  on those models raises `NotImplementedError`. Downstream envelopes assume zero
+  yaw misalignment and have a configurable Gaussian cutoff that defaults to
+  four standard deviations.
+  Axial-induction models can certify their own induction bounds with
+  `AxialInductionModel.ct2a_upper_bound()`. Existing wake calculations and
+  turbine ordering are unchanged.
+
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5](https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5)

@@ -2,6 +2,7 @@ import numpy as np
 from typing import Any
 
 from foxes.core import WakeK
+from foxes.models.wake_models._envelope import line_radius, park_radius
 from foxes.models.wake_models.top_hat import TopHatWakeModel
 import foxes.variables as FV
 import foxes.constants as FC
@@ -51,6 +52,38 @@ class JensenWake(TopHatWakeModel):
 
         """
         return [FV.WS]
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the Jensen top-hat radius by linear growth from the rotor edge.
+
+        Parameters
+        ----------
+        x, D
+            Sample distances downstream and corresponding rotor diameters, in metres.
+        ct_max
+            Unused here: thrust affects the deficit amplitude, not the radius.
+        ti_max, k_max
+            Upper bounds on fractional turbulence intensity and dimensionless growth.
+        amb_ti_min, sigmas, deficit_fraction
+            Unused by this top-hat geometry.
+
+        Returns
+        -------
+        radius
+            One top-hat support radius in metres per sample.
+        """
+        return line_radius(x, D / 2, self.wake_k._envelope_growth(ti_max, k_max))
 
     def calc_wake_radius(
         self,
@@ -256,6 +289,49 @@ class JensenTurbOParkWake(TopHatWakeModel):
 
         """
         return [FV.WS]
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the top-hat radius from the rotor edge using TurbOPark growth.
+
+        Parameters
+        ----------
+        x, D
+            Sample distances downstream and corresponding rotor diameters, in metres.
+        ct_max
+            Thrust cap for the TurbOPark growth integral.
+        ti_max, k_max
+            Upper bounds on fractional turbulence intensity and dimensionless growth.
+        amb_ti_min
+            Fractional ambient TI lower bound for the growth integral.
+        sigmas, deficit_fraction
+            Unused Gaussian and upstream cutoffs.
+
+        Returns
+        -------
+        radius
+            One top-hat support radius in metres per sample.
+        """
+        return park_radius(
+            x,
+            D,
+            D / 2,
+            self.wake_k._envelope_growth(ti_max, k_max) / 2,
+            ct_max,
+            amb_ti_min,
+            self.c1,
+            self.c2,
+        )
 
     def calc_wake_radius(
         self,

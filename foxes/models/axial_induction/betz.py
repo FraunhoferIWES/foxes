@@ -37,3 +37,23 @@ class BetzAxialInduction(AxialInductionModel):
 
         """
         return 0.5 * (1 - np.sqrt(1 - np.minimum(ct, self.ct_max)))
+
+    def ct2a_upper_bound(
+        self, ct_max: np.ndarray | float = 1.0
+    ) -> np.ndarray | float | None:
+        """Bound the Betz induction factor with the configured saturation.
+
+        Parameters
+        ----------
+        ct_max
+            Nonnegative thrust limit for each range starting at zero.
+
+        Returns
+        -------
+        induction
+            Induction at each thrust limit, clipped by the model's thrust
+            cap. Return ``None`` if the configured cap is outside (0, 1].
+        """
+        if not 0 < self.ct_max <= 1:
+            return None
+        return self.ct2a(ct_max)

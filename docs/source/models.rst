@@ -121,7 +121,45 @@ Wake models compute wake deltas for flow quantities in the wake. Wind speed defi
 intensity deltas are often computed by two separate wake models, but could also stem from a single model.
 
 The wake model classes can be found in the :doc:`wake models API <_autoapi/foxes/models/wake_models/index>`.
-They are organized into three sub-packages, according to their purpose and target variables:
+
+Wake envelopes
+~~~~~~~~~~~~~~
+
+:meth:`WakeModel.get_envelope <foxes.core.wake_model.WakeModel.get_envelope>`
+returns a temporary radius function for an initialized model and farm chunk.
+Call it with signed wake-frame distance ``x`` in metres. Arrays start with the
+same state and source-turbine axes as the chunk, followed by any sample axes.
+A scalar evaluates the same distance for every source. The result is a radius
+from the wake centreline, not a full width.
+
+Built-in wake models provide envelopes. Custom wake models can omit them;
+requesting an envelope from such a model raises ``NotImplementedError``.
+
+The downstream envelope assumes zero yaw misalignment (``YAWM = 0``) and
+covers the top-hat edge or the Gaussian contour at ``sigmas`` standard
+deviations (four by default). This aligns the rotor with the wind; it does not
+set the absolute rotor orientation (``YAW``) to zero.
+Changing ``sigmas`` does not affect top-hat or upstream radii.
+Induction envelopes cover upstream axial deficits
+above ``deficit_fraction`` (0.001 by default), not flow turning or downstream
+speed-up. These contours are not exact support. By default the envelope assumes
+``ct_max=1.0``, ``ti_max=0.5``, ``k_max=0.3``, and ``amb_ti_min=0.001``
+(0.1% ambient TI). Override these bounds if the actual inputs can fall outside
+them. For TurbOPark IX, ``ti_max`` bounds the total TI along the centreline,
+including wake-added TI. The bounds do not change the wake calculation.
+
+Axial-induction models certify their own thrust-to-induction bounds through
+:meth:`AxialInductionModel.ct2a_upper_bound <foxes.core.axial_induction_model.AxialInductionModel.ct2a_upper_bound>`.
+Custom laws without a certified bound can still be used for wake calculations.
+
+An infinite radius means the available bounds do not certify a finite width.
+The function is not cached, serialized, or currently used for turbine ordering
+or to skip wake contributions.
+
+Wake model families
+~~~~~~~~~~~~~~~~~~~
+
+Wake models are organized into three sub-packages by purpose and target variable:
 
 * :doc:`wind <_autoapi/foxes/models/wake_models/wind/index>`: Wind deficit models, computing negative deltas for the wind speed variable `WS`,
 * :doc:`ti <_autoapi/foxes/models/wake_models/ti/index>`: Positive wake deltas acting on the variable `TI`, modelling the turbulence increase within the wake region,

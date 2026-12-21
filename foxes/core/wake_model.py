@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import numpy as np
 from abc import abstractmethod
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
+from numpy.typing import ArrayLike
 
 from foxes.utils import new_instance
 from foxes.utils.factory import _reject_legacy_wake_coefficients
@@ -123,6 +125,80 @@ class WakeModel(Model):
 
         """
         return FV.WS in self.waked_variables()
+
+    def get_envelope(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> Callable[[ArrayLike], np.ndarray]:
+        """Bind a wake radius function to the current farm chunk.
+
+        Parameters
+        ----------
+        algo
+            The calculation algorithm with the wake model initialized.
+        mdata
+            The model data for the chunk.
+        fdata
+            The farm data, including ``FV.D`` on ``(FC.STATE, FC.TURBINE)``.
+            Turbines retain their input order. The data are not modified.
+        ct_max
+            Upper bound on source thrust coefficient in [0, 1].
+        ti_max
+            Upper bound on turbulence intensity as a fraction, including
+            along the wake centreline for models that integrate TI.
+        k_max
+            Upper bound on the dimensionless wake growth coefficient.
+        amb_ti_min
+            Lower bound on ambient turbulence intensity as a fraction.
+        sigmas
+            Positive, finite number of standard deviations defining the
+            Gaussian contour. Does not affect top-hat or upstream radii.
+        deficit_fraction
+            Smallest upstream axial deficit to include, as a fraction of
+            the undisturbed wind speed. Must be in (0, 1].
+
+        Returns
+        -------
+        radius
+            A temporary function of signed axial distance ``x`` in metres.
+            A scalar is evaluated for all states and sources. An array must
+            lead with ``(FC.STATE, FC.TURBINE)`` and may have any trailing
+            sample dimensions. Radii are in metres, with the same shape as
+            an array input or the farm shape for a scalar.
+
+        Raises
+        ------
+        NotImplementedError
+            If the wake model does not provide an envelope.
+        RuntimeError
+            If the wake model has not been initialized.
+        ValueError
+            If geometry, bounds or query distances are invalid.
+
+        Notes
+        -----
+        Downstream radii bound the top-hat edge or the selected Gaussian
+        contour at zero yaw misalignment (``FV.YAWM = 0``), measured from the
+        wake centreline. Upstream radii describe only axial slowdown, not
+        lateral turning or speed-up.
+        The radius is continuous on the modeled side; the rotor plane uses
+        that side's limit, not a continuation into the other half-space.
+        Radii are zero on the opposite side and may be infinite on the
+        modeled side when no finite bound can be derived. Supplied limits
+        must bound the actual model inputs; they do not clip the inputs of
+        the wake calculation. Threshold contours are not exact support. The
+        function is not stored on the model or transported between workers.
+        """
+        raise NotImplementedError(f"{self.name}: Wake envelope is not implemented")
 
     @abstractmethod
     def new_wake_deltas(
@@ -350,6 +426,30 @@ class WakeK(Model):
             Whether ``ti_var`` belongs to ``FV.amb2var``.
         """
         return self.ti_var in FV.amb2var
+
+    def _envelope_growth(self, ti_max: float = 0.5, k_max: float = 0.3) -> float:
+        """Bound growth from the configuration without reading unwaked farm data.
+
+        Parameters
+        ----------
+        ti_max
+            Upper bound on turbulence intensity as a fraction.
+        k_max
+            Explicit upper bound on the dimensionless growth coefficient.
+
+        Returns
+        -------
+        growth
+            The tighter of the configuration-derived and explicit bounds.
+            For farm-supplied growth, use ``k_max`` alone.
+        """
+        if self._k is not None:
+            return min(self._k, k_max)
+        if self._k_0 is None and self._k_1 is None:
+            return k_max
+        if self._k_1 is None or self._k_1 <= 0:
+            return min(self._intercept, k_max)
+        return min(self._intercept + self._k_1 * ti_max, k_max)
 
     def __call__(
         self,

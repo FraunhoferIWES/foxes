@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from foxes.core import WakeK
 from foxes.utils.factory import _reject_legacy_wake_coefficients
+from foxes.models.wake_models._envelope import line_radius
 from foxes.models.wake_models.top_hat import TopHatWakeModel
 import foxes.variables as FV
 import foxes.constants as FC
@@ -151,6 +152,44 @@ class IECTIWake(TopHatWakeModel):
 
         """
         return {FV.TI: np.zeros_like(tdata[FC.TARGETS][..., 0])}
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the IEC added-TI top hat for either geometry.
+
+        The opening angle defines a cone from the rotor centre. Configured
+        wake growth instead starts at the rotor edge.
+
+        Parameters
+        ----------
+        x, D
+            Sample distances downstream and corresponding rotor diameters, in metres.
+        ct_max
+            Unused here: thrust affects the added TI, not its support radius.
+        ti_max, k_max
+            Upper bounds on fractional turbulence intensity and dimensionless
+            growth, used only in the configured growth mode.
+        amb_ti_min, sigmas, deficit_fraction
+            Unused by either top-hat geometry.
+
+        Returns
+        -------
+        radius
+            One added-TI support radius in metres per sample.
+        """
+        if self.wake_k is None:
+            return self._k * x
+        return line_radius(x, D / 2, self.wake_k._envelope_growth(ti_max, k_max))
 
     def calc_wake_radius(
         self,
