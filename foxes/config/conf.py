@@ -209,8 +209,10 @@ class Config(Dict):
         reset, the zone of the first calculation stays configured and takes
         precedence over ``utm_zone="from_farm"``.
 
-        Finish working with the previous farm and its results first. Their
-        projected coordinates are only valid in the zone that is cleared here.
+        The zone is global to the process, so only reset it between calculations
+        that do not overlap. Finish working with the previous farm and its
+        results first: the reset does not reproject them, and their projected
+        coordinates are only valid in the zone that is cleared here.
 
         Examples
         --------
