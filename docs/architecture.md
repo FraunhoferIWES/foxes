@@ -1036,6 +1036,30 @@ results only through explicit output APIs or command-line tools.
 
 ## Performance And Parallelism
 
+### HPC Design Scenarios
+
+A target FOXES workload is **10–30 years of 10-minute time series**, or
+approximately 0.53–1.58 million spatially heterogeneous ambient states,
+for **1,000–10,000 turbines**, distributed across an HPC cluster with the
+MPI engine. A state can contain different flow conditions at each turbine and
+along each wake. Uniform-state laptop cases are not a proxy for this workload.
+
+Design for bounded peak memory per rank, bounded data transfer and effective
+state-chunk parallelism. Keep sparse wake dependencies local to the worker;
+do not allocate dense all-state or all-turbine-pair-by-path arrays for a sparse
+case. Distinguish chunk-local working arrays from data accumulated across the
+run, including trajectories and final outputs. Validate small cases locally;
+measure representative cases on the cluster before making throughput or
+scale claims.
+
+`straight` uses a finite axial limit to reject impossible dependencies before
+the sweep. Where the radius is also bounded, a spatial query reduces the pair
+scan. Workers retain sparse hits in chunk metadata and materialize Boolean
+masks only for each source's contiguous target slice. Neither the hit graph
+nor the mask function is exchanged between ranks.
+
+### Calculation Guidelines
+
 Vectorization over states, turbines, targets, and target points is a primary
 architectural property. Prefer array operations that preserve the data contract
 over Python loops on those axes. At the same time, do not materialize a full
@@ -1106,6 +1130,15 @@ subprocess.
   frame. Frames without bounds retain the usual target selection. Cyclic
   dependencies raise an error. See
   [ADR-0058](adr/0058-straight-wake-frame.md).
+
+- `Streamlines2D` uses path-wide spatial queries and bounded projection blocks
+  to find wake dependencies at the same hub coordinates used for evaluation.
+  For certified full-support wakes and supported threshold contours, sparse
+  hits stay in worker-local chunk metadata and bound the farm sweep. They
+  are not serialized or used for point wakes. The projection fallback is
+  available only with threshold envelopes disabled. It does not guarantee
+  dependencies or avoid all-pair work, but does not allocate a dense pair
+  matrix. See [ADR-0059](adr/0059-streamline-dependency-ordering.md).
 
 - For finite wake length in farm and point calculations, the wake frame trims
   each candidate slice to its outermost eligible in-range targets. This avoids

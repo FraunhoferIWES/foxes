@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 from typing import TYPE_CHECKING
 
+import foxes.constants as FC
 import foxes.variables as FV
 from foxes.config import config
 
@@ -11,6 +12,7 @@ from .rotor_points import RotorPoints
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
     from foxes.core.data import FData, MData, TData
+    from foxes.core.wake_model import WakeModel
 
 
 class PartialCentre(RotorPoints):
@@ -18,6 +20,28 @@ class PartialCentre(RotorPoints):
     Partial wakes calculated only at the
     rotor centre point.
     """
+
+    def wake_point_extent(self, algo: Algorithm) -> tuple[float, bool]:
+        """Certify that all wake evaluation stations are at the hub.
+
+        Parameters
+        ----------
+        algo
+            Calculation algorithm.
+
+        Returns
+        -------
+        extent
+            Zero rotor radii and ``True``, since the hub lies in the rotor
+            plane. This does not certify finite support for rotor weighting.
+        """
+        return 0.0, True
+
+    def hub_wake_extent(
+        self, algo: Algorithm, fdata: FData
+    ) -> np.ndarray | float | None:
+        """Certify zero reach for centre-only sampling."""
+        return 0.0
 
     def get_wake_points(
         self, algo: Algorithm, mdata: MData, fdata: FData
@@ -45,6 +69,48 @@ class PartialCentre(RotorPoints):
 
         """
         return fdata[FV.TXYH][:, :, None], np.ones(1, dtype=config.dtype_double)
+
+    def update_tdata(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        tdata: TData,
+        amb_rotor_res: dict[str, np.ndarray],
+        rotor_weights: np.ndarray,
+        wmodels: list[WakeModel],
+        downwind_index: int | None = None,
+    ) -> None:
+        """Refresh centre-point data and the receiving rotor diameters.
+
+        See Also
+        --------
+        foxes.core.partial_wakes_model.PartialWakesModel.update_tdata
+            Arguments and ambient rotor result mapping.
+
+        Notes
+        -----
+        Store ``FV.D`` on ``(FC.STATE, FC.TARGET, FC.TPOINT)`` so it follows
+        contiguous receiver slices. Keep an independent snapshot so a
+        diameter change can trigger replay of wakes already accumulated for
+        the receiver.
+        """
+        super().update_tdata(
+            algo,
+            mdata,
+            fdata,
+            tdata,
+            amb_rotor_res,
+            rotor_weights,
+            wmodels,
+            downwind_index,
+        )
+        if downwind_index is None:
+            tdata.add(
+                FV.D, fdata[FV.D][..., None].copy(), (FC.STATE, FC.TARGET, FC.TPOINT)
+            )
+        else:
+            tdata[FV.D][:, downwind_index, 0] = fdata[FV.D][:, downwind_index]
 
     def map_rotor_results(
         self,

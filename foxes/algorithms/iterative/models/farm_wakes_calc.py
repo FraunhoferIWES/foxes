@@ -135,11 +135,14 @@ class FarmWakesCalculation(FarmDataModel):
                 pwake2tdata[pwake.name] = pwake.get_initial_tdata(
                     algo, mdata, fdata, amb_res, rwghts, wmodels
                 )
-                points = pwake2tdata[pwake.name][FC.TARGETS]
-                if max_length is not None and points.shape[2] > 1:
-                    target_radii[pwake.name] = _wake_target_radii(
-                        points, fdata[FV.TXYH]
-                    )
+            points = pwake2tdata[pwake.name][FC.TARGETS]
+            if (
+                max_length is not None
+                and wname not in wake_targets
+                and pwake.name not in target_radii
+                and points.shape[2] > 1
+            ):
+                target_radii[pwake.name] = _wake_target_radii(points, fdata[FV.TXYH])
 
         def _contribute(
             wdeltas: dict[str, np.ndarray],
@@ -154,18 +157,24 @@ class FarmWakesCalculation(FarmDataModel):
                 limited_slice = frame.limit_wake_slice(
                     target_slice,
                     tdatap[FC.TARGETS],
-                    hubs[:, oi],
                     max_length,
+                    algo,
+                    fdata,
+                    oi,
+                    wname,
                     (hubs, radii) if radii is not None else None,
                     hits,
                 )
                 if limited_slice is None:
                     return
+                if hits is not None:
+                    start = target_slice.start or 0
+                    hits = hits[
+                        :, limited_slice.start - start : limited_slice.stop - start
+                    ]
                 target_slice = limited_slice
-            if hits is not None:
-                hits = hits[:, target_slice]
-                if not hits.any():
-                    return
+            if hits is not None and not hits.any():
+                return
 
             # Use views of the same target slice for evaluation and accumulation.
             s = np.s_[:, target_slice]
@@ -231,7 +240,9 @@ class FarmWakesCalculation(FarmDataModel):
                     bounds, hits = selection
                     start, stop = bounds[oi]
                     if start != stop:
-                        _contribute(wdeltas, oi, slice(start, stop), hits[:, oi])
+                        targets = slice(start, stop)
+                        mask = frame.farm_wake_target_mask(hits, oi, targets)
+                        _contribute(wdeltas, oi, targets, mask)
 
             for oi in range(n_turbines):
                 wres = gmodel.finalize_farm_wakes(

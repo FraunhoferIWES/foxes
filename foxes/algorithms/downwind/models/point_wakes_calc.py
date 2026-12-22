@@ -114,8 +114,8 @@ class PointWakesCalculation(PointDataModel):
     ) -> dict[str, np.ndarray]:
         """Calculate point wakes for one chunk.
 
-        When a maximum wake length is configured, each source uses the
-        slice between the first and last in-range targets in the chunk.
+        When a maximum wake length is configured, the wake frame can
+        trim slice endpoints proven to be outside the axial limit.
 
         Parameters
         ----------
@@ -155,8 +155,11 @@ class PointWakesCalculation(PointDataModel):
                 target_slice = frame.limit_wake_slice(
                     slice(None),
                     tdata[FC.TARGETS],
-                    fdata[FV.TXYH][:, oi],
                     max_length,
+                    algo,
+                    fdata,
+                    oi,
+                    wmodel.name,
                 )
                 if target_slice is None:
                     return

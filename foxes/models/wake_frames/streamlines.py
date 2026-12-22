@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import numpy as np
 from scipy.interpolate import interpn
+from scipy.sparse import csr_matrix, vstack
+from scipy.spatial import cKDTree
 from typing import TYPE_CHECKING, Any, cast
 
 from foxes.core import WakeFrame
@@ -12,9 +14,18 @@ from foxes.config import config
 import foxes.variables as FV
 import foxes.constants as FC
 
+from ._dependency_graph import in_sweep_order, repair_order, sweep_targets
+
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from numpy.typing import ArrayLike
+
     from foxes.core.algorithm import Algorithm
     from foxes.core.data import FData, MData
+
+
+_ORDER_TARGET_BLOCK = 256
+_Envelope = tuple[np.ndarray | None, np.ndarray, np.ndarray]
 
 
 class Streamlines2D(WakeFrame):
@@ -36,6 +47,7 @@ class Streamlines2D(WakeFrame):
         chunksize_steps: int = 100,
         cl_ipars: dict[str, Any] | None = None,
         intersection_error: bool = True,
+        use_threshold_envelopes: bool = True,
         **kwargs: Any,
     ) -> None:
         """
@@ -51,6 +63,14 @@ class Streamlines2D(WakeFrame):
         intersection_error
             Whether to check for streamline
             self-intersections
+        use_threshold_envelopes
+            Allow finite, nondecreasing threshold envelopes (such as Gaussian
+            contours) when ordering and screening farm wakes. Enabled by
+            default. This can omit nonzero contributions outside the contour;
+            point wakes are unchanged. Certified full-support envelopes are
+            used in either mode. Set to ``False`` to disable threshold
+            screening and allow projection ordering when full support cannot
+            be certified.
         kwargs
             Additional parameters for the base class
 
@@ -70,16 +90,14 @@ class Streamlines2D(WakeFrame):
         self.chunksize_steps = chunksize_steps
         self.cl_ipars = {} if cl_ipars is None else cl_ipars
         self.intersection_error = intersection_error
+        self.use_threshold_envelopes = use_threshold_envelopes
 
         self.WPOINTS = self.var("wpoints")
         self.STEP = self.var("step")
 
     def calc_order(self, algo: Algorithm, mdata: MData, fdata: FData) -> np.ndarray:
         """
-        Calculate turbine evaluation order from forward streamline distances.
-
-        This function is executed on a single chunk of data,
-        all computations should be based on numpy arrays.
+        Order turbines by dependencies when wake support can be certified.
 
         Parameters
         ----------
@@ -94,33 +112,338 @@ class Streamlines2D(WakeFrame):
         -------
         order
             Original turbine indices in evaluation order, shape
-            ``(n_states, n_turbines)``.
+            ``(FC.STATE, FC.TURBINE)``.
+
+        Raises
+        ------
+        ValueError
+            If the graph contains a cycle, its geometry is invalid, or the
+            threshold-envelope mode cannot certify the configured geometry.
 
         Notes
         -----
-        Extend the sampled streamlines' end segments when projecting turbines
-        for ordering, including turbines upstream or beyond the sampled length.
+        For eligible configurations the sparse per-wake graphs are retained
+        in worker-local model data for the farm sweep. Other configurations
+        fall back to lexicographic projection ordering only when threshold
+        envelopes are disabled. The fallback does not guarantee that all
+        dependencies are met.
 
         """
-        # prepare:
-        n_states = fdata.n_states
-        n_turbines = algo.n_turbines
-        assert n_states is not None, "Missing n_states in fdata"
-        assert n_turbines is not None, "Missing n_turbines in algorithm"
-        tdata = cast(TData, TData.from_points(points=fdata[FV.TXYH], mdata=mdata))
+        length = self._wake_length(algo)
+        envelopes = self._ordering_envelopes(algo, mdata, fdata, length)
+        key = self.var("ordered_hits")
+        if envelopes is None:
+            mdata.extra_data[key] = {}
+            return self._projection_order(algo, mdata, fdata)
 
-        # calculate streamline x coordinates for turbines rotor centre points:
-        # n_states, n_turbines_source, n_turbines_target
-        coosx = self.get_wake_coos(algo, mdata, fdata, tdata, downwind_index=None)[
-            :, :, 0, 0
-        ].reshape(n_states, n_turbines, n_turbines)
+        # Use the mean direction as a priority, not as the dependency geometry.
+        hubs = fdata[FV.TXYH]
+        wind = wd2uv(fdata[FV.WD])
+        if not np.isfinite(hubs).all() or not np.isfinite(wind).all():
+            raise ValueError(
+                f"{self.name}: Wake ordering requires finite hub coordinates and directions"
+            )
+        distance = np.einsum("std,sd->st", hubs[..., :2], wind.mean(axis=1))
+        order = np.lexsort((hubs[..., 2], hubs[..., 1], hubs[..., 0], distance)).astype(
+            config.dtype_int, copy=False
+        )
 
-        # derive turbine order:
-        # TODO: Remove loop over states
-        order: np.ndarray = np.zeros((n_states, n_turbines), dtype=config.dtype_int)
-        for si in range(n_states):
-            order[si] = np.lexsort(keys=coosx[si])
+        # Repair the order using the union, but keep hits separate for each wake.
+        hits = self._hits(algo, mdata, fdata, envelopes, length)
+        states = (
+            mdata[FC.STATE]
+            if FC.STATE in mdata
+            else (fdata.states_i0(counter=True) or 0) + np.arange(len(order))
+        )
+        rank = repair_order(hits, order, states, self.name)
+        mdata.extra_data[key] = {
+            name: in_sweep_order(graph, rank) for name, graph in hits.items()
+        }
+        return order
 
+    def _wake_length(self, algo: Algorithm) -> float:
+        """Return the finite axial limit in metres."""
+        length = algo.max_wake_length_km * 1e3
+        if not np.isfinite(length) or length < 0:
+            raise ValueError(f"{self.name}: Wake length must be finite and nonnegative")
+        return length
+
+    def _unsupported_envelope(self, reason: str) -> None:
+        """Reject an unsupported configuration in threshold-envelope mode."""
+        if self.use_threshold_envelopes:
+            raise ValueError(
+                f"{self.name}: Threshold-envelope mode requires {reason}. "
+                "Set use_threshold_envelopes=False to allow projection fallback."
+            )
+
+    def _ordering_envelopes(
+        self, algo: Algorithm, mdata: MData, fdata: FData, length: float
+    ) -> dict[str, _Envelope] | None:
+        """Validate geometry and collect endpoint bounds for spatial screening."""
+        if not algo.wake_models:
+            return {}
+        deflection = algo.wake_deflection
+        if deflection is None or not deflection.preserves_wake_support:
+            self._unsupported_envelope("support-preserving wake deflection")
+            return None
+        outputs = algo.farm_controller.output_farm_vars(algo)
+        if {FV.X, FV.Y, FV.H, FV.TXYH, FV.D}.intersection(outputs):
+            self._unsupported_envelope("fixed hub positions and diameters")
+            return None
+
+        # With threshold contours disabled, require certified full support.
+        bounds = {}
+        for name, model in algo.wake_models.items():
+            linear = model.has_linear_support_envelope
+            if not model.affects_downwind or not (
+                linear
+                or (self.use_threshold_envelopes and model.envelope_is_nondecreasing)
+            ):
+                self._unsupported_envelope(f"a downstream envelope for '{name}'")
+                return None
+            if not algo.ground_models[name].preserves_wake_support:
+                self._unsupported_envelope(f"support-preserving ground for '{name}'")
+                return None
+            if model.envelope_requires_zero_yawm and (
+                FV.YAWM in outputs or getattr(model, FV.YAWM, None) != 0
+            ):
+                self._unsupported_envelope(f"zero yaw misalignment for '{name}'")
+                return None
+            extent = algo.partial_wakes[name].hub_wake_extent(algo, fdata)
+            if extent is None:
+                self._unsupported_envelope(f"hub-based wake sampling for '{name}'")
+                return None
+            extent = np.broadcast_to(extent, fdata[FV.D].shape)
+            if not np.all(np.isfinite(extent) & (extent >= 0)):
+                raise ValueError(f"{self.name}: Invalid hub wake extent for '{name}'")
+            radius = self._bind_envelope(algo, mdata, fdata, name)
+            end = radius(length)
+            if not np.isfinite(end).all():
+                self._unsupported_envelope(f"a finite wake radius for '{name}'")
+                return None
+            bounds[name] = (radius(0.0) if linear else None, end, extent)
+        return bounds
+
+    @staticmethod
+    def _bind_envelope(
+        algo: Algorithm, mdata: MData, fdata: FData, name: str
+    ) -> Callable[[ArrayLike], np.ndarray]:
+        """Bind the model's bound without substituting ambient for waked inputs."""
+        return algo.wake_models[name].get_envelope(
+            algo, mdata, fdata, ti_max=np.inf, k_max=np.inf, amb_ti_min=0.0
+        )
+
+    def _hits(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        envelopes: dict[str, _Envelope],
+        length: float,
+    ) -> dict[str, csr_matrix]:
+        """Build farm-indexed sparse hits without dense state or pair products."""
+        hubs = fdata[FV.TXYH]
+        n_states, n_turbines = hubs.shape[:2]
+        if not envelopes or not n_states or n_turbines < 2 or length == 0:
+            shape = (n_states * n_turbines, n_turbines)
+            return {name: csr_matrix(shape, dtype=bool) for name in envelopes}
+
+        # Keep candidate searches state-local and reuse the tree for fixed layouts.
+        paths = self._get_streamlines(algo, mdata, fdata)
+        tree = cKDTree(hubs[0]) if np.all(hubs == hubs[:1]) else None
+        hits: dict[str, list[csr_matrix]] = {name: [] for name in envelopes}
+        for si, path in enumerate(paths):
+            per_wake = self._state_hits(
+                algo, mdata, fdata, si, path, envelopes, length, tree
+            )
+            for name, graph in per_wake.items():
+                hits[name].append(graph)
+        return {name: vstack(graphs, format="csr") for name, graphs in hits.items()}
+
+    def _spatial_queries(
+        self,
+        hubs: np.ndarray,
+        paths: np.ndarray,
+        envelopes: dict[str, _Envelope],
+        state: int,
+    ) -> tuple[np.ndarray, np.ndarray, float]:
+        """Bound each source's possible hits by a sphere around its whole path."""
+        # A sphere around the path box covers the full path plus the widest wake.
+        lo = np.where(np.isfinite(paths), paths, np.inf).min(axis=1)
+        hi = np.where(np.isfinite(paths), paths, -np.inf).max(axis=1)
+        centres = hubs.copy()
+        centres[:, :2] = lo + 0.5 * (hi - lo)
+        width = np.maximum.reduce(
+            [end[state] + extent[state].max() for _, end, extent in envelopes.values()]
+        )
+        reach = np.linalg.norm(0.5 * (hi - lo), axis=1) + width
+        tolerance = (
+            16
+            * np.finfo(config.dtype_double).eps
+            * max(1.0, np.abs(hubs).max(), np.abs(centres).max(), reach.max())
+        )
+        return centres, reach + tolerance, tolerance
+
+    def _state_hits(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        state: int,
+        paths: np.ndarray,
+        envelopes: dict[str, _Envelope],
+        length: float,
+        tree: cKDTree | None,
+    ) -> dict[str, csr_matrix]:
+        """Collect sparse per-wake edges from one state and one source at a time."""
+        hubs = fdata[FV.TXYH][state]
+        if tree is None:
+            tree = cKDTree(hubs)
+        centres, reach, tolerance = self._spatial_queries(hubs, paths, envelopes, state)
+        rows: dict[str, list[np.ndarray]] = {name: [] for name in envelopes}
+        cols: dict[str, list[np.ndarray]] = {name: [] for name in envelopes}
+        # Every sphere includes its own hub. Skip isolated sources in one query.
+        counts = tree.query_ball_point(centres, reach, return_length=True)
+        for source in np.flatnonzero(counts > 1):
+            candidates = np.asarray(
+                tree.query_ball_point(
+                    centres[source], reach[source], return_sorted=False
+                ),
+                dtype=np.intp,
+            )
+            candidates = candidates[candidates != source]
+            contours = self._source_contours(
+                algo, mdata, fdata, envelopes, state, source
+            )
+            for start in range(0, len(candidates), _ORDER_TARGET_BLOCK):
+                targets = candidates[start : start + _ORDER_TARGET_BLOCK]
+                xy = self._project(
+                    hubs[None, targets],
+                    paths[None, source, None],
+                    downstream_extension=False,
+                )
+                x, y = xy[0, 0].T
+                radial = np.hypot(y, hubs[targets, 2] - hubs[source, 2])
+                for name, (initial, end, extent) in envelopes.items():
+                    eligible = (x > algo.wake_models[name].envelope_x_min) & (
+                        x <= length
+                    )
+                    if not eligible.any():
+                        continue
+                    selected = targets[eligible]
+                    station = x[eligible]
+                    if initial is None:
+                        radius = contours[name](station[None, None])[0, 0]
+                    else:
+                        r0 = initial[state, source]
+                        radius = r0 + (station / length) * (end[state, source] - r0)
+                    edge = radius + extent[state, selected]
+                    selected = selected[radial[eligible] <= edge + tolerance]
+                    if selected.size:
+                        rows[name].append(np.full_like(selected, source))
+                        cols[name].append(selected)
+
+        # Compress edges before visiting the next state.
+        shape = (len(hubs), len(hubs))
+        return {
+            name: csr_matrix(
+                (
+                    np.ones(sum(map(len, cols[name])), dtype=bool),
+                    (np.concatenate(rows[name]), np.concatenate(cols[name])),
+                ),
+                shape=shape,
+            )
+            if cols[name]
+            else csr_matrix(shape, dtype=bool)
+            for name in envelopes
+        }
+
+    def _source_contours(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        envelopes: dict[str, _Envelope],
+        state: int,
+        source: int,
+    ) -> dict[str, Callable[[ArrayLike], np.ndarray]]:
+        """Bind non-affine queries without allocating entries for other sources."""
+        names = [name for name, (initial, _, _) in envelopes.items() if initial is None]
+        if not names:
+            return {}
+
+        # Affine bounds use endpoints; only contours require source data views.
+        dims = (FC.STATE, FC.TURBINE)
+        selection = (slice(state, state + 1), slice(source, source + 1))
+        local_mdata = cast("MData", mdata.get_slice(dims, selection))
+        local_mdata.extra_data.update(mdata.extra_data)
+        local_fdata = cast("FData", fdata.get_slice(dims, selection))
+        return {
+            name: self._bind_envelope(algo, local_mdata, local_fdata, name)
+            for name in names
+        }
+
+    def get_farm_wake_targets(
+        self, algo: Algorithm, mdata: MData, fdata: FData
+    ) -> dict[str, tuple[np.ndarray, np.ndarray | Callable[[int, slice], np.ndarray]]]:
+        """Return ordered slice bounds and mask functions for this worker's farm chunk.
+
+        If an iterative pass starts without ordering metadata, rebuild the
+        graphs from its already ordered farm data. Projection fallback does
+        not supply masks. See `WakeFrame.get_farm_wake_targets` for dimensions.
+        """
+        n_states, n_turbines = fdata[FV.TXYH].shape[:2]
+        hits = mdata.extra_data.get(self.var("ordered_hits"))
+        if hits is None:
+            length = self._wake_length(algo)
+            envelopes = self._ordering_envelopes(algo, mdata, fdata, length)
+            if envelopes is None:
+                return {}
+            rank = np.broadcast_to(np.arange(n_turbines), (n_states, n_turbines))
+            hits = {
+                name: in_sweep_order(graph, rank)
+                for name, graph in self._hits(
+                    algo, mdata, fdata, envelopes, length
+                ).items()
+            }
+        # Cache the fixed-geometry permutation once for masked farm evaluations.
+        if any(graph.nnz for graph in hits.values()):
+            mdata.extra_data[self.var("source_order")] = np.argsort(
+                self._source_order(fdata), axis=1
+            )
+        return sweep_targets(hits, n_states)
+
+    @staticmethod
+    def _source_order(fdata: FData) -> np.ndarray:
+        """Return the cache's canonical list of source indices for each state."""
+        centres = fdata[FV.TXYH]
+        return np.lexsort((centres[..., 2], centres[..., 1], centres[..., 0]))
+
+    def _projection_order(
+        self, algo: Algorithm, mdata: MData, fdata: FData
+    ) -> np.ndarray:
+        """Retain lexicographic ordering without materializing its pair matrix."""
+        hubs = fdata[FV.TXYH]
+        n_states, n_turbines = hubs.shape[:2]
+        order = np.broadcast_to(
+            np.arange(n_turbines, dtype=config.dtype_int), hubs.shape[:2]
+        )
+        if n_turbines < 2:
+            return order.copy()
+
+        # Stable sorts apply lexsort keys in order from least to most significant.
+        paths = self._get_streamlines(algo, mdata, fdata)
+        states = np.arange(n_states)[:, None]
+        x = np.empty(hubs.shape[:2], dtype=config.dtype_double)
+        for source in range(n_turbines):
+            for start in range(0, n_turbines, _ORDER_TARGET_BLOCK):
+                targets = slice(start, start + _ORDER_TARGET_BLOCK)
+                x[:, targets] = self._project(
+                    hubs[states, order[:, targets]],
+                    paths[:, source : source + 1],
+                    downstream_extension=True,
+                )[:, 0, :, 0]
+            order = np.take_along_axis(order, x.argsort(axis=1, kind="stable"), axis=1)
         return order
 
     def _get_streamlines(
@@ -129,6 +452,7 @@ class Streamlines2D(WakeFrame):
         mdata: MData,
         fdata: FData,
         downwind_index: int | None = None,
+        source_order: np.ndarray | None = None,
     ) -> np.ndarray:
         """Return cached streamlines aligned with the supplied farm chunk.
 
@@ -143,14 +467,12 @@ class Streamlines2D(WakeFrame):
 
         # Canonical source order is independent of farm/downwind permutations.
         centres = fdata[FV.TXYH]
-        order = np.lexsort((centres[..., 2], centres[..., 1], centres[..., 0]))
         ssel = np.arange(len(centres))[:, None]
 
         # check if already computed:
         wpoints = algo.get_from_chunk_store(
             name=self.WPOINTS, mdata=mdata, prev_t=cpoints, error=False
         )
-
         # compute chunk store
         if wpoints is None:
             assert cpoints == 0, (
@@ -175,6 +497,7 @@ class Streamlines2D(WakeFrame):
             )
 
             # compute streamline points, starting at rotor centres:
+            order = self._source_order(fdata)
             wpoints = np.full(
                 (n_states, n_turbines, n_steps, 3), np.nan, dtype=config.dtype_double
             )
@@ -242,9 +565,12 @@ class Streamlines2D(WakeFrame):
                 mdata=mdata,
                 copy=False,
             )
+            if source_order is None:
+                source_order = np.argsort(order, axis=1)
 
         # Select sources without permuting the full cache for every wake.
-        source_order = np.argsort(order, axis=1)
+        if source_order is None:
+            source_order = np.argsort(self._source_order(fdata), axis=1)
         if downwind_index is not None:
             source_order = source_order[:, downwind_index, None]
         return wpoints[ssel, source_order]
@@ -298,6 +624,8 @@ class Streamlines2D(WakeFrame):
         ordering; a single-source projection onto that extension returns
         NaN for the axial and crosswind coordinates. Single-source
         coordinates pass through the configured wake deflection.
+        Farm targets excluded by the ordered envelope mask get a negative
+        axial coordinate; point calculations do not supply this mask.
 
         """
         # prepare:
@@ -312,8 +640,13 @@ class Streamlines2D(WakeFrame):
         )
 
         # compute streamlines if not already done:
-        wpoints = self._get_streamlines(algo, mdata, fdata, downwind_index)
-        n_segments = wpoints.shape[2] - 1
+        if FC.FARM_WAKE_HITS in tdata:
+            source_order = mdata.extra_data.get(self.var("source_order"))
+            wpoints = self._get_streamlines(
+                algo, mdata, fdata, downwind_index, source_order
+            )
+        else:
+            wpoints = self._get_streamlines(algo, mdata, fdata, downwind_index)
 
         # compute coordinates:
         coos = np.full(
@@ -324,7 +657,44 @@ class Streamlines2D(WakeFrame):
             if downwind_index is None
             else fdata[FV.TXYH][:, downwind_index, None]
         )
+        self._project(
+            points,
+            wpoints,
+            downstream_extension=downwind_index is None,
+            out=coos[..., :2],
+        )
         coos[:, :, :, 2] = points[:, None, :, 2] - heights[:, :, None, 2]
+
+        if downwind_index is None:
+            return coos.reshape(n_states, algo.n_turbines * n_targets, n_tpoints, 3)
+
+        coos = coos[:, 0, :, :].reshape(n_states, n_targets, n_tpoints, 3)
+        wdfl = algo.wake_deflection
+        assert wdfl is not None, "Wake deflection model not initialized"
+        coos = wdfl.calc_deflection(algo, mdata, fdata, tdata, downwind_index, coos)
+        if FC.FARM_WAKE_HITS in tdata:
+            np.copyto(coos[..., 0], -1, where=~tdata[FC.FARM_WAKE_HITS])
+        return coos
+
+    def _project(
+        self,
+        points: np.ndarray,
+        wpoints: np.ndarray,
+        *,
+        downstream_extension: bool,
+        out: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Return axial and signed radial coordinates, optionally in a NaN-filled view."""
+        n_segments = wpoints.shape[2] - 1
+        coos = (
+            np.full(
+                (*wpoints.shape[:2], points.shape[1], 2),
+                np.nan,
+                dtype=config.dtype_double,
+            )
+            if out is None
+            else out
+        )
         best_dist2 = np.full(coos.shape[:-1], np.inf, dtype=coos.dtype)
         for start in range(0, n_segments, self.chunksize_steps):
             # Each block owns complete segments, including its ending knot.
@@ -368,7 +738,7 @@ class Streamlines2D(WakeFrame):
                 axial = (start + segment + distance / scale) * self.step
                 side = np.take_along_axis(cross, nearest, axis=-1)[..., 0]
                 lateral = np.copysign(np.sqrt(dist2), side)
-                if downwind_index is not None and stop == n_segments:
+                if not downstream_extension and stop == n_segments:
                     beyond = (segment == stop - start - 1) & (distance > scale)
                     axial[beyond] = np.nan
                     lateral[beyond] = np.nan
@@ -377,17 +747,7 @@ class Streamlines2D(WakeFrame):
                 np.copyto(best_dist2, dist2, where=closer)
             del along, cross, offset
 
-        if downwind_index is None:
-            coos = coos.reshape(n_states, algo.n_turbines * n_targets, n_tpoints, 3)
-        else:
-            coos = coos[:, 0, :, :].reshape(n_states, n_targets, n_tpoints, 3)
-
-        if downwind_index is None:
-            return coos
-
-        wdfl = algo.wake_deflection
-        assert wdfl is not None, "Wake deflection model not initialized"
-        return wdfl.calc_deflection(algo, mdata, fdata, tdata, downwind_index, coos)
+        return coos
 
     def get_centreline_points(
         self,

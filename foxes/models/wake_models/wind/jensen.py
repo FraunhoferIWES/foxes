@@ -14,7 +14,23 @@ from foxes.core.data import FData, MData, TData
 class JensenWake(TopHatWakeModel):
     """
     The Jensen wake model.
+
+    Attributes
+    ----------
+    envelope_is_nondecreasing : bool
+        The top-hat radius bound grows or stays constant downstream.
+    envelope_x_min : float
+        Exclusive minimum station for envelope hits, ``1e-8`` metres.
     """
+
+    envelope_is_nondecreasing = True
+    envelope_x_min = 1e-8
+
+    @property
+    def has_linear_support_envelope(self) -> bool:
+        """Certify the Jensen radius when growth has a finite nonnegative bound."""
+        growth = self.wake_k._envelope_growth(ti_max=np.inf, k_max=np.inf)
+        return bool(np.isfinite(growth) and growth >= 0)
 
     def __init__(
         self, superposition: str, induction: str = "Betz", **wake_k: Any
@@ -217,13 +233,21 @@ class JensenTurbOParkWake(TopHatWakeModel):
 
     :group: models.wake_models.wind
 
-    Initialize Jensen deficits with TurbOPark-like wake growth.
+    Attributes
+    ----------
+    envelope_is_nondecreasing : bool
+        The TurbOPark top-hat radius bound grows or stays constant downstream.
+    envelope_x_min : float
+        Exclusive minimum station for envelope hits, ``1e-8`` metres.
 
     Raises
     ------
     ValueError
         If ``amb_ti`` is provided but is not finite and strictly positive.
     """
+
+    envelope_is_nondecreasing = True
+    envelope_x_min = 1e-8
 
     def __init__(
         self,

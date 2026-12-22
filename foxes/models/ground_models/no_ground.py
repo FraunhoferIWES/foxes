@@ -2,8 +2,13 @@ from foxes.core import GroundModel
 
 
 class NoGround(GroundModel):
-    """
-    No ground effects
+    """Wake evaluation without ground effects.
+
+    Attributes
+    ----------
+    preserves_wake_support : bool
+        No images or displacement are introduced; the original wake
+        support and threshold contours remain valid.
     """
 
-    pass
+    preserves_wake_support = True

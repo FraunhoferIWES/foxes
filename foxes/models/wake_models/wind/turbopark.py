@@ -23,7 +23,14 @@ if TYPE_CHECKING:
 
 class TurbOParkWake(GaussianWakeModel):
     """
-    The TurbOPark wake model
+    The TurbOPark wake model.
+
+    Attributes
+    ----------
+    envelope_is_nondecreasing : bool
+        The bounded Gaussian contour grows or stays constant downstream.
+    envelope_x_min : float
+        Exclusive minimum station for envelope hits, ``1e-8`` metres.
 
     Notes
     -----
@@ -32,6 +39,9 @@ class TurbOParkWake(GaussianWakeModel):
     J G Pedersen, E Svensson, L Poulsen and N G Nygaard
     https://iopscience.iop.org/article/10.1088/1742-6596/2265/2/022063/pdf
     """
+
+    envelope_is_nondecreasing = True
+    envelope_x_min = 1e-8
 
     def __init__(
         self,
@@ -335,12 +345,23 @@ class TurbOParkWakeIX(GaussianWakeModel):
 
     https://iopscience.iop.org/article/10.1088/1742-6596/2265/2/022063/pdf
 
+    Attributes
+    ----------
+    envelope_is_nondecreasing : bool
+        The Gaussian contour bound based on the centreline TI cap cannot
+        decrease downstream.
+    envelope_x_min : float
+        Exclusive minimum station for envelope hits, ``1e-8`` metres.
+
     Raises
     ------
     ValueError
         If a nonzero ``k_1`` is supplied; this model integrates TI along the
         streamline rather than using a source-TI growth multiplier.
     """
+
+    envelope_is_nondecreasing = True
+    envelope_x_min = 1e-8
 
     def __init__(
         self,

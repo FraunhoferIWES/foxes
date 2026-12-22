@@ -7,7 +7,6 @@ from foxes.models.wake_models.axisymmetric import AxisymmetricWakeModel
 from foxes.utils.two_circles import calc_area
 from foxes.config import config
 import foxes.variables as FV
-import foxes.constants as FC
 
 from .centre import PartialCentre
 
@@ -41,6 +40,10 @@ class PartialAxiwake(PartialCentre):
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(n={self.n})"
+
+    def hub_wake_extent(self, algo: Algorithm, fdata: FData) -> np.ndarray:
+        """Bound radial quadrature at the hub station by the rotor radius."""
+        return fdata[FV.D] / 2
 
     def check_wmodel(self, wmodel: WakeModel, error: bool = True) -> bool:
         """
@@ -109,16 +112,7 @@ class PartialAxiwake(PartialCentre):
         n_targets = tdata.n_targets
         assert n_states is not None and n_targets is not None
 
-        # get D:
-        D = self.get_data(
-            FV.D,
-            FC.STATE_TARGET,
-            lookup="w",
-            algo=algo,
-            fdata=fdata,
-            tdata=tdata,
-            downwind_index=downwind_index,
-        )
+        D = tdata[FV.D][..., 0]
 
         # calc coordinates to rotor centres:
         wcoos = algo.wake_frame.get_wake_coos(algo, mdata, fdata, tdata, downwind_index)

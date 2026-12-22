@@ -485,15 +485,9 @@ tests contradict it.
   [docstring conventions](docstrings.md), including public constructors,
   methods, properties and extension hooks; automated formatting alone is not a
   docstring review.
-- Update the final `CHANGELOG.md` section. Organize it into concise user- and
-  developer-facing categories as top-level list items ending in a colon
-  (for example `- Core:`), with individual changes as indented list items.
-  Do not use Markdown subheadings for categories. Report each changed class
-  at most once, remove implementation-level detail, and verify every claim
-  against the code and the `main` release baseline. List all release bug fixes
-  under a dedicated `- Bug fixes:` category when the release contains fixes.
-  Describe what was wrong and what now works; do not present corrections as
-  new features, even when a fix is significant.
+- Update the final `CHANGELOG.md` section using the [changelog rules](#changelog).
+  Report each changed class at most once, remove implementation-level detail,
+  and verify every claim against the code and the `main` release baseline.
 - Review every `docs/source/` page for accuracy, precision, and working links
   and references. Make user-facing guides easy to follow: lead with common
   tasks and simple examples, and keep implementation detail and narrow
@@ -518,6 +512,13 @@ tests contradict it.
   `uv run pytest tests` suite.
 
 ## Focused Validation
+
+For changes that affect the [HPC design scenarios](architecture.md#hpc-design-scenarios),
+verify numerical parity on small heterogeneous cases across orders, chunk sizes,
+and applicable engines. Check scaling separately by varying turbines per farm,
+states per chunk, and wake reach; report per-rank peak memory, data transferred
+or retained between chunks, and elapsed time on the MPI cluster when available.
+Label local synthetic measurements and any untested production-scale behavior.
 
 For in-memory dataset selection, run
 `uv run pytest tests/2_models/test_dataset_states.py -q`. Regressions check
@@ -742,9 +743,23 @@ mean-field tests also cover internal use of retained ordinary point outputs.
 
 `tests/0_consistency/algorithms/test_straight_wakes.py` checks envelope dependency
 ordering, contiguous slice coverage, and state-chunk invariance for opposing
-wind directions using Jensen and Bastankhah 2014.
+wind directions using Jensen and Bastankhah 2014. It compares spatial
+screening against a blocked scan, including a mixed chunk where only one
+state exceeds the spatial candidate budget. It checks exact cutoff inclusion,
+rotor points straddling the cutoff, and legacy dense masks supplied by custom
+frames.
+Off-axis targets inside the axial cutoff must give the same farm and point
+results across state chunk sizes and point batches.
+Mixed rotor diameters verify receiver-side overlap and centre-only sampling
+must not introduce cycles between otherwise disconnected turbines.
 
 ### Model Coverage
+
+`tests/0_consistency/partial_wakes/test_partial_wakes.py` checks all built-in
+partial-wake classes with different source and receiver rotor diameters.
+It compares farm results against point wakes sampled on the receiving rotor,
+using radial integration for Gaussian disk averages and the exact overlap
+fraction for a centred top-hat wake.
 
 `tests/2_models/turbine_models/test_sector_management.py` covers original
 turbine identity, state-turbine selection, invalid rules, wrapped direction
@@ -906,10 +921,39 @@ format, or an example changes. Keep examples executable. The root
 `CHANGELOG.md` is the changelog source; `docs/source/CHANGELOG.md` is a symlink
 to it.
 
+### Changelog
+
 Every development change adds a concise bullet to the final version section,
-whose heading must match `project.version` from `pyproject.toml`. Add a
-user-relevant fix under that version's bug-fix grouping. Preserve the section's
-current style and keep the full-changelog link correct.
+whose heading must match `project.version` from `pyproject.toml`. Keep the
+full-changelog link correct.
+
+- Put every entry under a topic. Write each topic as a top-level list item
+  ending in a colon, with individual changes as indented bullets. Do not use
+  Markdown subheadings for topics or leave changes ungrouped.
+- Use the affected FOXES sub-package as the default topic. The standard
+  sub-package topics are **Algorithms**, **Config**, **Core**, **Data**,
+  **Engines**, **Inputs**, **Models**, and **Utils**. Also use **Examples**,
+  **Tests**, **Documentation**, and **Bug fixes** for the corresponding
+  entries. Add other topics when they fit better, following prior releases
+  for precedent. Include only topics with entries in that version.
+- Put every user-relevant correction under **Bug fixes** when writing the
+  entry, not just at release review. State what was wrong and what now works.
+  If the same change also adds a capability, document it separately under the
+  appropriate topic. Do not present the correction as a new feature.
+
+For example, a release affecting only some topics might use:
+
+```markdown
+- Core:
+  - <Describe a change to a core module.>
+- Inputs:
+  - <Describe a change to an input module.>
+- Models:
+  - <Describe a model change.>
+- Bug fixes:
+  - <Describe the first bug fix.>
+  - <Describe the second bug fix.>
+```
 
 ## CI Parity
 

@@ -26,6 +26,10 @@ class PartialTopHat(PartialCentre):
     the wake circle and the rotor disc circle.
     """
 
+    def hub_wake_extent(self, algo: Algorithm, fdata: FData) -> np.ndarray:
+        """Certify disk overlap at the hub station with one rotor radius of reach."""
+        return fdata[FV.D] / 2
+
     def check_wmodel(self, wmodel: WakeModel, error: bool = True) -> bool:
         """
         Checks the wake model type
@@ -179,16 +183,7 @@ class PartialTopHat(PartialCentre):
             R = np.linalg.norm(yz, axis=-1)
             del yz
 
-            D = self.get_data(
-                FV.D,
-                FC.STATE_TARGET,
-                lookup="w",
-                fdata=fdata,
-                tdata=tdata,
-                downwind_index=downwind_index,
-                algo=algo,
-            )
-
+            D = tdata[FV.D][..., 0]
             wr = wmodel.calc_wake_radius(
                 algo, mdata, fdata, tdata, downwind_index, x, ct
             )

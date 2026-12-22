@@ -95,10 +95,9 @@ class Downwind(Algorithm):
         max_wake_length_km
             The inclusive axial cutoff in kilometres. Wake models exclude
             contributions past this distance downstream, or upstream for
-            turbine induction. Farm and point calculations also trim the
-            contiguous target slice using the same limit on three-dimensional
-            source-to-point distance in any state of the chunk. ``None``
-            disables both limits.
+            turbine induction. In farm and point calculations, wake frames
+            may trim contiguous slice endpoints that cannot pass the axial
+            cutoff in any state. ``None`` disables the cutoff.
         population_params
             The population parameters. If provided, this will be
             used to create the population model.

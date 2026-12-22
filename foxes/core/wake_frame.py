@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Callable
 import numpy as np
 from scipy.interpolate import interpn
 from typing import TYPE_CHECKING, Any, cast
@@ -21,125 +22,68 @@ if TYPE_CHECKING:
 _WAKE_DISTANCE_BLOCK_SIZE = 32_768
 
 
-def _wake_distances(points: np.ndarray, centres: np.ndarray) -> np.ndarray:
-    """Calculate Euclidean distances without allocating the xyz differences."""
-    distance = points[..., 0] - centres[..., 0]
-    work = np.empty_like(distance)
-    np.square(distance, out=distance)
-    for axis in (1, 2):
-        np.subtract(points[..., axis], centres[..., axis], out=work)
-        np.square(work, out=work)
-        np.add(distance, work, out=distance)
-    np.sqrt(distance, out=distance)
-    return distance
-
-
 def _wake_target_radii(points: np.ndarray, hubs: np.ndarray) -> np.ndarray:
-    """Bound each target's actual evaluation-point offsets over all states."""
+    """Bound each target's horizontal point offsets from the hub over all states."""
     n_states, n_targets, n_tpoints, _ = points.shape
     step = max(1, _WAKE_DISTANCE_BLOCK_SIZE // max(1, n_states * n_tpoints))
     radii = np.empty(n_targets, dtype=np.result_type(points, hubs))
     for target_i in range(0, n_targets, step):
         s = slice(target_i, target_i + step)
-        radii[s] = _wake_distances(points[:, s], hubs[:, s, None]).max(
-            axis=(0, 2), initial=0.0
-        )
+        radii[s] = np.hypot(
+            points[:, s, :, 0] - hubs[:, s, None, 0],
+            points[:, s, :, 1] - hubs[:, s, None, 1],
+        ).max(axis=(0, 2), initial=0.0)
     return radii
-
-
-def _screen_wake_targets(
-    source: np.ndarray,
-    max_length: float,
-    hubs: np.ndarray,
-    radii: np.ndarray,
-    selected: np.ndarray,
-) -> np.ndarray:
-    """Select guaranteed hits and return the targets that still need point checks."""
-    n_states, n_targets, _ = hubs.shape
-    step = max(1, _WAKE_DISTANCE_BLOCK_SIZE // n_states)
-    candidates = np.empty(n_targets, dtype=bool)
-
-    # Leave near-boundary and nonfinite distances to the exact point check.
-    eps = 8 * np.finfo(radii.dtype).eps
-    extent = radii + eps * radii + eps * max(1.0, max_length)
-    for target_i in range(0, n_targets, step):
-        s = slice(target_i, target_i + step)
-        centres = hubs[:, s].astype(radii.dtype, copy=False)
-        distance = _wake_distances(centres, source[:, None])
-        selected[s] = np.any(distance < max_length - extent[s], axis=0)
-        outside = (distance > max_length + extent[s]) & np.isfinite(distance)
-        candidates[s] = ~selected[s] & ~np.all(outside, axis=0)
-    return candidates
 
 
 def _targets_within_wake_length(
     points: np.ndarray,
     source: np.ndarray,
+    direction: np.ndarray,
     max_length: float,
+    radii: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Keep targets reached by any target point in any state of the chunk."""
+    """Keep target columns with a potentially in-range axial station.
+
+    With ``radii``, ``points`` contains one hub per target and the radius
+    bounds any horizontal offset of the actual evaluation points from it.
+    Otherwise, project the evaluation points directly. An unknown distance
+    does not justify pruning the target.
+    """
     n_states, n_targets, n_tpoints, _ = points.shape
     selected = np.zeros(n_targets, dtype=bool)
     if not points.size:
         return selected
 
-    # Bound distance workspace independently of the state and target chunk sizes.
     target_step = max(1, min(n_targets, _WAKE_DISTANCE_BLOCK_SIZE // n_tpoints))
     for target_i in range(0, n_targets, target_step):
         target_slice = slice(target_i, target_i + target_step)
         keep = selected[target_slice]
         state_step = max(1, _WAKE_DISTANCE_BLOCK_SIZE // (keep.size * n_tpoints))
+        if radii is not None:
+            extent = radii[target_slice][None, :, None]
+            eps = 8 * np.finfo(radii.dtype).eps
+            limit = max_length + extent * (1 + eps)
         for state_i in range(0, n_states, state_step):
-            state_slice = slice(state_i, state_i + state_step)
-            block = points[state_slice, target_slice]
-            distance = _wake_distances(block, source[state_slice, None, None])
-
-            # Once every target in this block is selected, later states cannot change it.
-            keep |= np.any(distance <= max_length, axis=(0, 2))
+            s = slice(state_i, state_i + state_step)
+            block = points[s, target_slice]
+            dx = (block[..., 0] - source[s, None, None, 0]) * direction[
+                s, None, None, 0
+            ]
+            dy = (block[..., 1] - source[s, None, None, 1]) * direction[
+                s, None, None, 1
+            ]
+            distance = np.abs(dx + dy)
+            if radii is None:
+                outside = distance > max_length
+            else:
+                # Cancellation in a hub projection can amplify roundoff near the edge.
+                tolerance = eps * (np.abs(dx) + np.abs(dy) + max_length)
+                outside = distance > limit + tolerance
+            keep |= np.any(~outside | ~np.isfinite(distance), axis=(0, 2))
             if keep.all():
                 break
-
     return selected
-
-
-def _wake_length_span(
-    points: np.ndarray,
-    source: np.ndarray,
-    max_length: float,
-    hub_bounds: tuple[np.ndarray, np.ndarray] | None,
-    eligible: np.ndarray | None,
-) -> tuple[int, int] | None:
-    """Find the bounding span of reachable targets without gathering columns."""
-    n_targets = points.shape[1]
-    selected = np.zeros(n_targets, dtype=bool)
-    if hub_bounds is not None and (
-        0 <= max_length < np.sqrt(np.finfo(hub_bounds[1].dtype).max) / 2
-    ):
-        hubs, radii = hub_bounds
-        candidates = _screen_wake_targets(source, max_length, hubs, radii, selected)
-    else:
-        candidates = np.ones(n_targets, dtype=bool)
-    if eligible is not None:
-        candidates &= eligible
-        selected &= eligible
-
-    # Guaranteed hits already settle the interior; check only the edges.
-    edges: tuple[tuple[int, int], ...] = ((0, n_targets),)
-    if selected.any():
-        first = int(selected.argmax())
-        stop = n_targets - int(selected[::-1].argmax())
-        edges = ((0, first), (stop, n_targets))
-    for start, stop in edges:
-        check = candidates[start:stop]
-        if check.any():
-            edge = slice(start + check.argmax(), stop - check[::-1].argmax())
-            selected[edge] = candidates[edge] & _targets_within_wake_length(
-                points[:, edge], source, max_length
-            )
-
-    if selected.any():
-        return int(selected.argmax()), n_targets - int(selected[::-1].argmax())
-    return None
 
 
 class WakeFrame(Model):
@@ -190,7 +134,7 @@ class WakeFrame(Model):
 
     def get_farm_wake_targets(
         self, algo: Algorithm, mdata: MData, fdata: FData
-    ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    ) -> dict[str, tuple[np.ndarray, np.ndarray | Callable[[int, slice], np.ndarray]]]:
         """Provide optional target slices and wake hits for the farm sweep.
 
         A frame supplying slices must order every hit after its source in the
@@ -216,25 +160,54 @@ class WakeFrame(Model):
             ``(n_turbines, 2)`` with an inclusive start and exclusive stop per
             source; equal bounds indicate no targets. ``hits`` is a Boolean
             array on ``(FC.STATE, FC.TURBINE, FC.TARGET_TURBINE)``, where
-            ``FC.TURBINE`` indexes sources. A finite wake length can further
-            trim the slice; the sweep still passes the sliced hits.
+            ``FC.TURBINE`` indexes sources, or a callable taking a source
+            column and a contiguous target slice and returning only that
+            slice's Boolean mask on ``(FC.STATE, FC.TARGET_TURBINE)``.
+            A finite wake length can further trim the slice and its mask.
         """
         return {}
+
+    @staticmethod
+    def farm_wake_target_mask(
+        hits: np.ndarray | Callable[[int, slice], np.ndarray],
+        source: int,
+        targets: slice,
+    ) -> np.ndarray:
+        """Read a source mask for a target slice, adapting dense frame masks.
+
+        Parameters
+        ----------
+        hits
+            Dense hits or a mask function from ``get_farm_wake_targets()``.
+        source
+            Source turbine column in evaluation order.
+        targets
+            Contiguous target columns in evaluation order.
+
+        Returns
+        -------
+        mask
+            Boolean array of shape ``(n_states, slice_width)``.
+        """
+        return hits(source, targets) if callable(hits) else hits[:, source, targets]
 
     def limit_wake_slice(
         self,
         target_slice: slice,
         points: np.ndarray,
-        source: np.ndarray,
         max_length: float,
+        algo: Algorithm,
+        fdata: FData,
+        source_index: int,
+        wake_name: str,
         hub_bounds: tuple[np.ndarray, np.ndarray] | None = None,
         hits: np.ndarray | None = None,
     ) -> slice | None:
-        """Trim a farm or point target slice to its first and last reachable targets.
+        """Conservatively bound a farm or point target slice by axial reach.
 
-        A target sets an endpoint if it has an eligible hit in any state
-        and any of its points is within the inclusive distance in any state.
-        Interior targets remain in the slice even if outside the distance.
+        Trim only endpoints proven unable to contribute in every state. The
+        default keeps the slice because it has no bound on axial distance.
+        The wake model enforces the inclusive cutoff within the returned slice.
 
         Parameters
         ----------
@@ -242,16 +215,23 @@ class WakeFrame(Model):
             Contiguous, forward slice of candidate target columns.
         points
             Evaluation coordinates on ``(FC.STATE, FC.TARGET, FC.TPOINT, FC.XYH)``.
-        source
-            Source hub coordinates on ``(FC.STATE, FC.XYH)``.
         max_length
-            Maximum three-dimensional distance in metres.
+            Nonnegative axial wake length in metres.
+        algo
+            Algorithm supplying wake deflection and ground models.
+        fdata
+            Farm data in evaluation order, including the source geometry.
+        source_index
+            Column of the source turbine in ``fdata``.
+        wake_name
+            Wake model name identifying its ground treatment.
         hub_bounds
-            Optional target hub coordinates and point offset bounds for the
-            full target array.
+            Optional target hub coordinates and horizontal offset radii in
+            metres for the full target array. Radii bound all states and points.
         hits
             Optional per-state hit mask for this source on
-            ``(FC.STATE, FC.TARGET_TURBINE)``.
+            ``(FC.STATE, FC.TARGET_TURBINE)``, aligned with either the
+            candidate slice or the full target array.
 
         Returns
         -------
@@ -262,27 +242,20 @@ class WakeFrame(Model):
         Raises
         ------
         ValueError
-            If the target slice does not have a step of one.
+            If the target slice does not have a step of one, or the maximum
+            wake length is negative or NaN.
         """
         if target_slice.step not in (None, 1):
             raise ValueError(
                 f"Wake frame '{self.name}': Expected a contiguous forward "
                 f"wake target slice, got {target_slice!r}"
             )
+        if not max_length >= 0:
+            raise ValueError(
+                f"Wake frame '{self.name}': Invalid wake length {max_length}"
+            )
         start, stop, _ = target_slice.indices(points.shape[1])
-        bounds = (
-            (hub_bounds[0][:, start:stop], hub_bounds[1][start:stop])
-            if hub_bounds is not None
-            else None
-        )
-        span = _wake_length_span(
-            points[:, start:stop],
-            source,
-            max_length,
-            bounds,
-            hits[:, start:stop].any(axis=0) if hits is not None else None,
-        )
-        return None if span is None else slice(start + span[0], start + span[1])
+        return slice(start, stop) if stop > start else None
 
     @abstractmethod
     def calc_order(self, algo: Algorithm, mdata: MData, fdata: FData) -> np.ndarray:

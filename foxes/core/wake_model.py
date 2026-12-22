@@ -21,7 +21,37 @@ if TYPE_CHECKING:
 class WakeModel(Model):
     """
     Abstract base class for wake models.
+
+    Attributes
+    ----------
+    envelope_is_nondecreasing : bool
+        Whether the radius cannot decrease for nonnegative axial distances.
+        Defaults to ``False``. The bound may be infinite; a threshold
+        contour can meet this contract without bounding full support.
+    envelope_requires_zero_yawm : bool
+        Whether the radius bound requires ``FV.YAWM`` to be zero throughout
+        the farm calculation. If true, expose the fixed value on the model
+        under ``FV.YAWM`` for validation. Defaults to ``False``.
+    envelope_x_min : float
+        Exclusive minimum downstream station in metres for envelope hits.
+        Defaults to zero.
+    has_linear_support_envelope : bool
+        Whether ``get_envelope()`` bounds the full downstream support, not
+        just a threshold contour, using a nondecreasing affine radius for
+        nonnegative axial distances (including the downstream limit at zero).
+        This certification must hold for any active thrust coefficient with
+        unbounded TI and growth inputs.
+        The bound may be infinite if the configuration does not cap growth.
     """
+
+    envelope_is_nondecreasing = False
+    envelope_requires_zero_yawm = False
+    envelope_x_min = 0.0
+
+    @property
+    def has_linear_support_envelope(self) -> bool:
+        """Whether the wake model certifies a linear bound on full support."""
+        return False
 
     def __init__(self) -> None:
         """

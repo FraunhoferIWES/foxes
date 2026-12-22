@@ -1426,36 +1426,54 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.5
 
-- Fix `Streamlines2D` wake coordinates on bent paths by projecting onto
-  the closest segment, independently of step chunking. Use the first
-  segment's upstream tangent so induction follows the configured wake
-  length rather than the integration step.
-- Rename the default wake frame to `straight_mean_wd` without changing its
-  ordering or wake geometry. Keep `rotor_wd` as a model-book alias.
-- Add a chunk-local `WakeModel.get_envelope()` radius function to all built-in
-  wake models. Custom models can omit envelope support; calling `get_envelope()`
-  on those models raises `NotImplementedError`. Downstream envelopes assume zero
-  yaw misalignment and have a configurable Gaussian cutoff that defaults to
-  four standard deviations.
-  Axial-induction models can certify their own induction bounds with
-  `AxialInductionModel.ct2a_upper_bound()`. Existing wake calculations and
-  turbine ordering are unchanged.
-- Add the opt-in `straight` wake frame for Downwind wind-deficit runs. Order
-  turbines by envelope hits and evaluate contiguous target slices without
-  dropping dependencies. Reuse valid projection orders and repair the rest in
-  batches. Cycles raise an error; out-of-envelope Gaussian pairs do not
-  contribute. Downwind consumes hub inflow declarations, slice bounds and
-  farm hit masks through the `WakeFrame` contract. The masks use a
-  source-first turbine layout and are explicitly marked as already ordered.
-- Apply finite wake length through contiguous wake-frame slices in farm and
-  point calculations, including point-derived outputs. Exclude contributions
-  beyond the axial limit even inside a slice, including upstream induction
-  and any downstream induction effects. Enable `straight` in Iterative and
-  Sequential for supported wake configurations and retain required hub fields
-  in default farm results.
-- Require approval for explicit dependencies on derived classes and direct
-  contributors to use the owning component's contract instead.
-- Streamline contributor instructions and restore missing architecture
-  decision records with updated links and supersession notes.
+- Core:
+  - Add a chunk-local `WakeModel.get_envelope()` radius function to all built-in
+    wake models. Custom models can omit envelope support; calling
+    `get_envelope()` on those models raises `NotImplementedError`. Downstream
+    envelopes assume zero yaw misalignment and have a configurable Gaussian
+    cutoff that defaults to four standard deviations. Axial-induction models
+    can certify their own bounds with `AxialInductionModel.ct2a_upper_bound()`.
+  - Custom wake frames can still supply dense target masks through the
+    `WakeFrame` contract.
+- Models:
+  - Rename the default wake frame to `straight_mean_wd` without changing its
+    ordering or wake geometry. Keep `rotor_wd` as a model-book alias.
+  - Add the opt-in `straight` wake frame for supported wind-deficit runs in
+    Downwind, Iterative and Sequential. It uses sparse wake dependencies to
+    order turbines and limit target evaluation. Cycles raise an error;
+    out-of-envelope Gaussian pairs do not contribute.
+  - Enable threshold envelopes by default in `Streamlines2D` and its model-book
+    presets. Gaussian contours order and screen farm wakes; point wakes retain
+    their tails. Set `use_threshold_envelopes=False` or use the `_unclipped`
+    suffix to disable threshold screening and allow projection fallback.
+- Tests:
+  - Check all built-in partial-wake models against point-wake references on
+    receiving rotors whose diameters differ from the source rotor diameter.
+- Performance:
+  - Keep spatial wake screening active for other states when a broad query
+    in a `straight` calculation exceeds one state's candidate budget.
+  - Reuse sparse streamline dependencies in the farm sweep and bound
+    projection-fallback memory without changing its ordering.
+- Documentation:
+  - Require approval for explicit dependencies on derived classes and direct
+    contributors to use the owning component's contract instead.
+  - Streamline contributor instructions and restore missing architecture
+    decision records with updated links and supersession notes.
+- Bug fixes:
+  - Fix missed certified top-hat wakes in `Streamlines2D` when a receiver was
+    ordered before its source. Cycles now raise an error.
+    Bent-path coordinates no longer depend on segment chunking, and upstream
+    induction follows the configured wake length rather than the integration
+    step.
+  - Do not add streamline dependencies below the wake's active axial range,
+    and distinguish turbines in dependency cycles from downstream turbines.
+  - Fix mixed-diameter rotor averages for top-hat, axisymmetric and Gaussian
+    partial wakes (analytical and lookup). They now use the receiving rotor
+    diameter instead of the source diameter to average the wake.
+  - Fix spurious wake dependency cycles from treating centre-only samples as
+    though they covered the whole rotor disc.
+  - Fix off-axis wake effects disappearing near the finite axial cutoff
+    depending on farm chunking or point batching. Farm, point and point-derived
+    calculations now apply the axial limit consistently, including induction.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5](https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5)

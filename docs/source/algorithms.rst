@@ -41,13 +41,13 @@ Common parameters
   and point-derived outputs. Rotor calculations use the axial station at
   which the model evaluates the wake profile.
 
-  Separately, the wake frame still trims each contiguous slice to its first
-  and last eligible targets within the same three-dimensional distance from
-  the source. A target can set an endpoint if any of its points is in range
-  in any state of the chunk. Targets outside that three-dimensional distance
-  may remain inside the slice, but only contribute if they pass the axial
-  cutoff. Some wake frames, such as streamlines, also use the limit when
-  constructing wake trajectories.
+  The wake frame may trim endpoints of a contiguous slice only when it can
+  rule out a contribution in every state. A crosswind or vertical offset alone
+  does not put a target beyond the axial cutoff. Straight frames use axial
+  reach to trim endpoints or reuse envelope-hit bounds when available.
+  Configurations without a certified bound keep the candidate slice.
+  Some wake frames, such as streamlines, also use the limit when constructing
+  wake trajectories.
 * ``mbook`` overrides the default model book used to look up models by name.
   ``dbook`` overrides the default data book used to find files such as
   turbine power curves.

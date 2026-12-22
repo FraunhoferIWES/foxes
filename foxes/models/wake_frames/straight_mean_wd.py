@@ -4,6 +4,7 @@ import numpy as np
 from typing import TYPE_CHECKING, Any
 
 from foxes.core import WakeFrame
+from foxes.core.wake_frame import _targets_within_wake_length
 from foxes.utils import wd2uv
 from foxes.config import config
 
@@ -62,6 +63,81 @@ class StraightMeanWD(WakeFrame):
 
         return order
 
+    def _wake_direction(self, fdata: FData, source_index: int) -> np.ndarray:
+        """Return the horizontal unit direction at the source in each state."""
+        wd = fdata[self.var_wd][:, source_index]
+        return wd2uv(wd, axis=-1).astype(config.dtype_double, copy=False)
+
+    def limit_wake_slice(
+        self,
+        target_slice: slice,
+        points: np.ndarray,
+        max_length: float,
+        algo: Algorithm,
+        fdata: FData,
+        source_index: int,
+        wake_name: str,
+        hub_bounds: tuple[np.ndarray, np.ndarray] | None = None,
+        hits: np.ndarray | None = None,
+    ) -> slice | None:
+        """Bound endpoints using the source's straight axial projection.
+
+        See Also
+        --------
+        foxes.core.wake_frame.WakeFrame.limit_wake_slice
+            Arguments and the conservative trimming contract.
+
+        Notes
+        -----
+        Keep existing farm hit slices. For other slices, trim only when
+        ground and deflection models preserve spatial wake bounds. The
+        absolute axial station covers either upstream or downstream effects.
+        """
+        targets = super().limit_wake_slice(
+            target_slice,
+            points,
+            max_length,
+            algo,
+            fdata,
+            source_index,
+            wake_name,
+            hub_bounds,
+            hits,
+        )
+        deflection = algo.wake_deflection
+        if (
+            targets is None
+            or hits is not None
+            or not np.isfinite(max_length)
+            or deflection is None
+            or not deflection.preserves_wake_support
+            or not algo.ground_models[wake_name].preserves_wake_support
+        ):
+            return targets
+
+        radii = None
+        if hub_bounds is not None:
+            hubs, radii = hub_bounds
+            target_points = hubs[:, targets, None].astype(
+                np.result_type(points.dtype, fdata[FV.TXYH].dtype), copy=False
+            )
+            radii = radii[targets]
+        else:
+            target_points = points[:, targets]
+        selected = _targets_within_wake_length(
+            target_points,
+            fdata[FV.TXYH][:, source_index],
+            self._wake_direction(fdata, source_index),
+            max_length,
+            radii,
+        )
+        if selected.any():
+            return slice(
+                targets.start + selected.argmax(),
+                targets.stop - selected[::-1].argmax(),
+            )
+        return None
+
     def get_wake_coos(
         self,
         algo: Algorithm,
@@ -98,8 +174,7 @@ class StraightMeanWD(WakeFrame):
         source = fdata[FV.TXYH][:, downwind_index, None, None, :]
         dx = targets[..., 0] - source[..., 0]
         dy = targets[..., 1] - source[..., 1]
-        wd = fdata[self.var_wd][:, downwind_index]
-        wind = wd2uv(wd, axis=-1).astype(config.dtype_double, copy=False)
+        wind = self._wake_direction(fdata, downwind_index)
         nx, ny = wind.T[:, :, None, None]
 
         coos = np.empty(targets.shape, dtype=np.result_type(dx.dtype, wind.dtype))

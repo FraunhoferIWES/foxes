@@ -18,7 +18,19 @@ if TYPE_CHECKING:
 class GroundModel(Model):
     """
     Base class for ground models.
+
+    Attributes
+    ----------
+    preserves_wake_support : bool
+        Whether the ground treatment preserves the spatial bounds of the
+        partial wake model. Full-support bounds, threshold contours and
+        finite axial limits used for screening must remain valid in the
+        original wake frame.
+        Defaults to ``False``. Ground models that add wake images do not
+        certify this.
     """
+
+    preserves_wake_support = False
 
     def new_farm_wake_deltas(
         self,

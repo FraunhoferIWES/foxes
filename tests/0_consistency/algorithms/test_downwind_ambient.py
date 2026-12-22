@@ -131,48 +131,35 @@ def test_waked_points_require_farm_results(ambient_algorithm):
 def test_wake_cutoff_keeps_any_point_in_any_state_across_blocks():
     points = np.full((3, 20_000, 2, 3), 10_000.0)
     source = np.array([[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [-300.0, 0.0, 0.0]])
-    points[0, 2, 0] = [3.0, 0.0, 4.0]
+    direction = np.array([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    points[0, 2, 0] = [-5.0, 80.0, 40.0]
     points[0, 3, 0] = [np.nextafter(5.0, np.inf), 0.0, 0.0]
-    points[1, 4, 0] = [300.0, 0.0, np.nan]
-    points[2, -2, 1] = [-300.0, 3.0, 4.0]
+    points[1, 4, 0] = [np.nan, 0.0, 0.0]
+    points[2, -2, 1] = [-300.0, 5.0, 40.0]
 
-    selected = _targets_within_wake_length(points, source, 5.0)
+    selected = _targets_within_wake_length(points, source, direction, 5.0)
 
-    np.testing.assert_array_equal(np.flatnonzero(selected), [2, 19_998])
+    np.testing.assert_array_equal(np.flatnonzero(selected), [2, 4, 19_998])
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_hub_prefilter_preserves_exact_rotor_cutoff(dtype):
+def test_hub_prefilter_keeps_all_potentially_reachable_rotors(dtype):
     source = np.zeros((2, 3), dtype=dtype)
-    hubs = np.zeros((2, 6, 3), dtype=dtype)
+    direction = np.array([[1.0, 0.0], [1.0, 0.0]])
+    hubs = np.zeros((2, 6, 3), dtype=np.float32)
     hubs[..., 0] = [2, 10, 5, 6, 9, 2]
-    points = np.broadcast_to(hubs[:, :, None], (2, 6, 2, 3)).copy()
-    # Cover clear hits/misses, both directions across the hub cutoff, and NaNs.
+    points = np.broadcast_to(hubs[:, :, None], (2, 6, 2, 3)).astype(dtype)
     points[:, 2, :, 0] = np.nextafter(dtype(5), dtype(6))
     points[1, 3, 1, 0] = 5
     points[1, 4, 1, 0] = 4
+    points[:, 4, :, 2] = 40
     points[:, 5] = np.nan
     radii = _wake_target_radii(points, hubs)
 
-    frame = foxes.ModelBook().wake_frames["straight_mean_wd"]
-    assert frame.limit_wake_slice(
-        slice(None), points, source, 5.0, (hubs, radii)
-    ) == slice(0, 5)
-    assert frame.limit_wake_slice(
-        slice(1, None), points, source, 5.0, (hubs, radii)
-    ) == slice(3, 5)
-
-
-def test_hub_prefilter_preserves_cutoff_with_higher_precision_points():
-    hubs = np.array([[[1, 1, 0]]], dtype=np.float32)
-    points = np.repeat(hubs[:, :, None].astype(np.float64), 2, axis=2)
-    source = np.zeros((1, 3), dtype=np.float32)
-    # Float32 hub distance rounds below the cutoff; float64 points are outside.
-    limit = (float(np.sqrt(np.float32(2))) + np.sqrt(2.0)) / 2
-    bounds = (hubs, _wake_target_radii(points, hubs))
-
-    frame = foxes.ModelBook().wake_frames["straight_mean_wd"]
-    assert frame.limit_wake_slice(slice(None), points, source, limit, bounds) is None
+    selected = _targets_within_wake_length(
+        hubs[:, :, None].astype(dtype), source, direction, 5.0, radii
+    )
+    np.testing.assert_array_equal(selected, [True, False, True, True, True, True])
 
 
 @pytest.mark.parametrize(
@@ -223,6 +210,7 @@ def test_finite_wake_cutoff_preserves_results_and_reuses_full_target_views(
                 ]
             ),
         )
+        off_axis = algo.calc_points(farm_results, np.array([[1099, 80, 90]]))
         generated = algo.calc_outputs(
             farm_results=farm_results,
             outputs=foxes.models.outputs.PointCalculator(
@@ -241,6 +229,9 @@ def test_finite_wake_cutoff_preserves_results_and_reuses_full_target_views(
         mixed[FV.WS].values[:, [0, 2]], mixed[FV.AMB_WS].values[:, [0, 2]]
     )
     assert mixed[FV.WS].values[0, 3] < mixed[FV.AMB_WS].values[0, 3]
+    np.testing.assert_array_equal(
+        off_axis[FV.WS].values[:, 0], mixed[FV.WS].values[:, 3]
+    )
     np.testing.assert_array_equal(
         generated[FV.WS].values, mixed[FV.WS].values[:, [1, 2, 4]]
     )
@@ -330,7 +321,11 @@ def test_streamlines_induction_uses_wake_length_not_integration_step(wake):
     points = np.array([[700.0, 0.0, 90.0], [399.0, 0.0, 90.0], [400.0, 0.0, 90.0]])
     samples = []
     with foxes.Engine.new("numpy", verbosity=0):
-        for frame in ("straight_mean_wd", "streamlines_100_c1", "streamlines_1000"):
+        for frame in (
+            "straight_mean_wd",
+            "streamlines_100_c1_unclipped",
+            "streamlines_1000_unclipped",
+        ):
             states = foxes.input.states.SingleStateStates(
                 ws=8.0, wd=270.0, ti=0.08, rho=1.225
             )

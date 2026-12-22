@@ -6,7 +6,7 @@ explicitly and with justification.
 
 | Work | Required guide |
 |---|---|
-| Structure, ownership, model lifecycle and parallelization | [Architecture](docs/architecture.md) |
+| Structure, ownership, model lifecycle and parallelization | [Architecture](docs/architecture.md), including [HPC design scenarios](docs/architecture.md#hpc-design-scenarios) |
 | Vocabulary, symbols, dimensions and types | [Naming conventions](docs/naming-conventions.md) |
 | Public Python documentation | [Docstrings](docs/docstrings.md) |
 | Setup, code quality, dependency boundaries and validation | [Development](docs/development.md) |

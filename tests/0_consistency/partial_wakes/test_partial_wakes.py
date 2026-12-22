@@ -39,6 +39,76 @@ def gaussian_lookup_axiwake_dataset():
     )
 
 
+@pytest.mark.parametrize(
+    "partial_wakes, rotor_model, sample_radius_fraction, atol",
+    [
+        ("centre", "centre", 0.0, 1e-12),
+        ("rotor_points", "grid4", np.sqrt(0.5), 1e-12),
+        ("segregated", "centre", 0.5, 1e-12),
+        ("grid4", "centre", np.sqrt(0.5), 1e-12),
+        ("axiwake100", "centre", None, 2e-4),
+        ("gaussian", "centre", None, 1e-10),
+        ("gaussian_lookup", "centre", None, 2e-3),
+        ("top_hat", "centre", 0.0, 1e-12),
+    ],
+)
+def test_partial_wakes_match_point_reference_for_mixed_diameters(
+    partial_wakes: str,
+    rotor_model: str,
+    sample_radius_fraction: float | None,
+    atol: float,
+) -> None:
+    """Compare farm averaging with point wakes on the receiving rotor."""
+    mbook = foxes.ModelBook()
+    if partial_wakes == "segregated":
+        rotor = foxes.models.rotor_models.ExplicitRotor(
+            [[0, -0.5, 0], [0, 0.5, 0]], [0.5, 0.5], calc_vars=[]
+        )
+        mbook.partial_wakes[partial_wakes] = (
+            foxes.models.partial_wakes.PartialSegregated(rotor)
+        )
+
+    distance, height = 600.0, 120.0
+    source_radius, receiver_radius = 63.0, 105.0
+    farm = foxes.WindFarm()
+    for x, radius in ((0.0, source_radius), (distance, receiver_radius)):
+        farm.add_turbine(
+            foxes.Turbine([x, 0.0], ["NREL5MW"], D=2 * radius, H=height), verbosity=0
+        )
+    states = foxes.input.states.SingleStateStates(ws=8.0, wd=270.0, ti=0.08, rho=1.225)
+    wake = "Jensen_linear_k004" if partial_wakes == "top_hat" else "Bastankhah2014"
+    algo = foxes.algorithms.Downwind(
+        farm,
+        states,
+        [wake],
+        rotor_model=rotor_model,
+        partial_wakes=partial_wakes,
+        mbook=mbook,
+        verbosity=0,
+    )
+
+    # On a centred disk, squared radius is uniform in area. The grid4 points
+    # instead all have the same radius: their coordinates are (+/-0.5, +/-0.5).
+    if sample_radius_fraction is None:
+        nodes, weights = np.polynomial.legendre.leggauss(16)
+        radii = receiver_radius * np.sqrt((nodes + 1) / 2)
+        weights *= 0.5
+    else:
+        radii, weights = [receiver_radius * sample_radius_fraction], [1.0]
+    points = np.tile([distance, 0.0, height], (len(radii), 1))
+    points[:, 1] = radii
+
+    with foxes.Engine.new("numpy", verbosity=0):
+        farm_results = algo.calc_farm()
+        point_ws = algo.calc_points(farm_results, points)[FV.WS].values[0]
+    expected = np.dot(weights, point_ws)
+    if partial_wakes == "top_hat":
+        # The wake circle is entirely inside the rotor; the rest sees ambient.
+        wake_radius = source_radius + 0.04 * distance
+        expected = 8.0 + (expected - 8.0) * (wake_radius / receiver_radius) ** 2
+    assert farm_results[FV.REWS].values[0, 1] == pytest.approx(expected, abs=atol)
+
+
 def test():
     thisdir = Path(inspect.getabsfile(inspect.currentframe())).parent
     print("TESTDIR:", thisdir)

@@ -121,9 +121,14 @@ class FarmWakesCalculation(FarmDataModel):
                     algo, mdata, fdata, amb_res, rwghts, wmodels
                 )
                 pwake2wmodels[pwake] = wmodels
-                points = pwake2tdata[pwake][FC.TARGETS]
-                if max_length is not None and points.shape[2] > 1:
-                    target_radii[pwake] = _wake_target_radii(points, fdata[FV.TXYH])
+            points = pwake2tdata[pwake][FC.TARGETS]
+            if (
+                max_length is not None
+                and wname not in wake_targets
+                and pwake not in target_radii
+                and points.shape[2] > 1
+            ):
+                target_radii[pwake] = _wake_target_radii(points, fdata[FV.TXYH])
 
         # Keep each wake model's accumulated contributions separate until finalization.
         wake_deltas = {}
@@ -139,24 +144,36 @@ class FarmWakesCalculation(FarmDataModel):
             pwake = algo.partial_wakes[wname]
             targets = pwake2tdata[pwake]
             selection = wake_targets.get(wname)
-            hits = None if selection is None else selection[1][:, source_index]
+            hits = (
+                None
+                if selection is None
+                else frame.farm_wake_target_mask(
+                    selection[1], source_index, target_slice
+                )
+            )
             if max_length is not None:
                 hubs = fdata[FV.TXYH]
                 limited_slice = frame.limit_wake_slice(
                     target_slice,
                     targets[FC.TARGETS],
-                    hubs[:, source_index],
                     max_length,
+                    algo,
+                    fdata,
+                    source_index,
+                    wname,
                     (hubs, target_radii[pwake]) if pwake in target_radii else None,
                     hits,
                 )
                 if limited_slice is None:
                     return
+                if hits is not None:
+                    start = target_slice.start or 0
+                    hits = hits[
+                        :, limited_slice.start - start : limited_slice.stop - start
+                    ]
                 target_slice = limited_slice
-            if hits is not None:
-                hits = hits[:, target_slice]
-                if not hits.any():
-                    return
+            if hits is not None and not hits.any():
+                return
 
             # Use the same target slice for evaluation and in-place accumulation.
             s = np.s_[:, target_slice]
