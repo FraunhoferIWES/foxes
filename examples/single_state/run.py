@@ -56,7 +56,9 @@ def main(argv=None):
     parser.add_argument(
         "-g", "--grounds", help="The ground models", default=None, nargs="+"
     )
-    parser.add_argument("-f", "--frame", help="The wake frame", default="rotor_wd")
+    parser.add_argument(
+        "-f", "--frame", help="The wake frame", default="straight_mean_wd"
+    )
     parser.add_argument("--var", help="The plot variable", default=FV.WS)
     parser.add_argument(
         "-it", "--iterative", help="Use iterative algorithm", action="store_true"

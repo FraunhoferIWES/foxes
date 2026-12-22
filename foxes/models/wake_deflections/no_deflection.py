@@ -10,9 +10,16 @@ if TYPE_CHECKING:
 
 
 class NoDeflection(WakeDeflection):
+    """Wake evaluation without deflection.
+
+    Attributes
+    ----------
+    preserves_wake_support : bool
+        Wake coordinates are unchanged, preserving support and threshold
+        contours in the original wake frame.
     """
-    Switch of wake deflection
-    """
+
+    preserves_wake_support = True
 
     def calc_deflection(
         self,

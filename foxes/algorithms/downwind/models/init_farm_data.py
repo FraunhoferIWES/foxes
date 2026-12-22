@@ -34,7 +34,7 @@ class InitFarmData(FarmDataModel):
             The output variable names
 
         """
-        return [
+        variables = [
             FV.X,
             FV.Y,
             FV.H,
@@ -43,6 +43,8 @@ class InitFarmData(FarmDataModel):
             FV.YAW,
             FV.ORDER,
         ]
+        variables.extend(algo.wake_frame.output_farm_vars(algo))
+        return variables
 
     def calculate(
         self, algo: Algorithm, mdata: MData, fdata: FData
@@ -141,14 +143,19 @@ class InitFarmData(FarmDataModel):
         del tdata, sres, svrs
 
         # calculate downwind order:
-        order = algo.wake_frame.calc_order(algo, mdata, fdata)
+        frame = algo.wake_frame
+        order = frame.calc_order(algo, mdata, fdata)
         ssel = np.broadcast_to(np.arange(n_states)[:, None], order.shape)
 
-        # apply downwind order to all data:
-        for data in [fdata, mdata]:
+        # Reindex farm-order data without disturbing the frame's ordered fields.
+        for data, already_ordered in (
+            (fdata, ()),
+            (mdata, frame.ordered_model_data_vars(algo)),
+        ):
             for k in data.keys():
                 if (
                     k not in [FV.X, FV.Y, FV.H]
+                    and k not in already_ordered
                     and tuple(data.dims[k][:2]) == (FC.STATE, FC.TURBINE)
                     and np.any(data[k] != data[k][0, 0, None, None])
                 ):

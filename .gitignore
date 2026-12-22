@@ -153,7 +153,7 @@ area.png
 /examples/binned_states/binned_data.nc
 
 # exceptions:
-!/docs/adr/**/*.md
+!/docs/adr/*.md
 !foxes/models/outputs/*.py
 !foxes/output/results_writer.py
 !tests/**/results*

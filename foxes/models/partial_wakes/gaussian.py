@@ -25,8 +25,14 @@ if TYPE_CHECKING:
 
 
 class PartialGaussianLookup(PartialCentre):
-    """
-    Gaussian-only partial wake model using lookup-artifact rotor weights.
+    """Gaussian-only partial wake model using lookup-artifact rotor weights.
+
+    Notes
+    -----
+    Wake evaluation uses the hub axial station, as declared by the inherited
+    ``wake_point_extent()``. Rotor weighting does not certify finite radial
+    support. An envelope-screened frame can use a Gaussian contour as a
+    threshold; it cannot treat that contour as exact support.
     """
 
     def __init__(
@@ -65,6 +71,14 @@ class PartialGaussianLookup(PartialCentre):
             f"{type(self).__name__}(lookup_data={src}, "
             f"bounds_policy={self.bounds_policy})"
         )
+
+    def hub_wake_extent(self, algo: Algorithm, fdata: FData) -> np.ndarray:
+        """Extend a hub-station contour by the receiving rotor radius.
+
+        This certifies the sampling geometry, not finite support of the
+        Gaussian weights. Only frames accepting a threshold may prune it.
+        """
+        return fdata[FV.D] / 2
 
     def check_wmodel(self, wmodel: WakeModel, error: bool = True) -> bool:
         """
@@ -179,17 +193,7 @@ class PartialGaussianLookup(PartialCentre):
         R = np.linalg.norm(yz, axis=-1)
         del wcoos, yz
 
-        # Rotor diameters at state-target points:
-        D = self.get_data(
-            FV.D,
-            FC.STATE_TARGET,
-            lookup="w",
-            algo=algo,
-            fdata=fdata,
-            tdata=tdata,
-            downwind_index=downwind_index,
-        )
-
+        D = tdata[FV.D][..., 0]
         amsi, st_sel = wmodel.calc_amplitude_sigma(
             algo,
             mdata,

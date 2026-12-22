@@ -33,14 +33,21 @@ Common parameters
 * ``ground_models`` adds effects such as wake reflection at the ground.
   Like ``partial_wakes``, it can be set for each wake model separately.
 * ``farm_controller`` determines how and in what order the turbine models run.
-* ``max_wake_length_km`` skips targets outside the given three-dimensional
-  distance from the wake-source turbine, in kilometres. A target is kept
-  for the whole chunk if any of its points is at or below the limit in any
-  state of that chunk. For farm targets with multiple evaluation points,
-  hub distance and the actual point offsets can settle that test without
-  checking every point for each wake source. Targets near the cutoff still
-  use the exact point distances. Some wake frames, such as streamlines,
-  require this limit.
+* ``max_wake_length_km`` cuts off contributions beyond the specified axial
+  distance in kilometres. Downwind deficit and added turbulence use the
+  downstream wake coordinate; turbine induction is cut off upstream and,
+  for models with a downstream effect, downstream as well. The boundary
+  itself is included. This applies to farm calculations, ``calc_points()``,
+  and point-derived outputs. Rotor calculations use the axial station at
+  which the model evaluates the wake profile.
+
+  The wake frame may trim endpoints of a contiguous slice only when it can
+  rule out a contribution in every state. A crosswind or vertical offset alone
+  does not put a target beyond the axial cutoff. Straight frames use axial
+  reach to trim endpoints or reuse envelope-hit bounds when available.
+  Configurations without a certified bound keep the candidate slice.
+  Some wake frames, such as streamlines, also use the limit when constructing
+  wake trajectories.
 * ``mbook`` overrides the default model book used to look up models by name.
   ``dbook`` overrides the default data book used to find files such as
   turbine power curves.

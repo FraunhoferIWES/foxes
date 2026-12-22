@@ -32,7 +32,7 @@ def main(argv=None):
         nargs="+",
     )
     parser.add_argument(
-        "-wf", "--wake_frame", help="The wake frame choice", default="rotor_wd"
+        "-wf", "--wake_frame", help="The wake frame choice", default="straight_mean_wd"
     )
     parser.add_argument(
         "-m", "--tmodels", help="The turbine models", default=[], nargs="+"

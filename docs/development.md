@@ -3,25 +3,19 @@
 ## Purpose
 
 This guide collects repeatable repository workflows for human contributors and
-coding agents. [AGENTS.md](../AGENTS.md) remains the policy source;
+coding agents. [AGENTS.md](../AGENTS.md) is the entry point for repository policy;
 [architecture](architecture.md) explains runtime ownership and contracts; and
 [naming conventions](naming-conventions.md) defines FOXES vocabulary, types,
 dimensions, and identifiers. [Docstring conventions](docstrings.md) define the
 public Python documentation contract.
 
 Prefer a focused check that can disprove the current change before running a
-broad suite. When code files change, finish with the full test suite. Every
-development change finishes with an explicit coding-style review of changed
-code, repository-wide pre-commit, current docstrings and FOXES documentation,
-and an entry in the current-version final changelog section.
+broad suite. See [development closure](#development-closure) for the required
+validation, review, documentation and changelog.
 
 When fixing a bug, ask whether the same cause can affect sibling models or
 implementations, including future ones. Fix it at the shared owner when
 possible. Consult the requester before implementing an isolated workaround.
-
-Keep responsibilities with their owners. Algorithms coordinate execution;
-they should not contain special cases for individual rotors, states readers,
-or other models' internals.
 
 ## Forward-Only Development
 
@@ -42,7 +36,8 @@ does not.
 FOXES supports Python 3.10 through 3.14. Keep production syntax compatible with
 3.10 even when developing on a newer interpreter.
 
-Use `uv` for local Python workflows:
+`pyproject.toml` owns supported runtimes, dependencies, extras, and tool
+configuration. Use `uv` for local Python workflows:
 
 ```console
 uv sync --extra dev --extra test --extra mpi --extra shp --upgrade
@@ -402,9 +397,21 @@ direct view of the public contract.
 
 Do not treat `build/lib/foxes/` as source. The maintained package is `foxes/`.
 
+### Dependency Boundaries
+
+Do not explicitly import or reference a derived class without the user's
+prior, explicit approval. Depend on contracts rather than checking for or
+special-casing subclasses. Keep implementation-specific behavior with the
+component that owns it.
+
+Algorithms coordinate execution; they should not contain special cases for
+individual rotors, states readers, or other models' internals. See
+[module boundaries](architecture.md#module-boundaries) for where those
+responsibilities belong.
+
 ## Code Quality
 
-These rules elaborate [AGENTS.md](../AGENTS.md#code-quality):
+These rules elaborate the [engineering rules](../AGENTS.md#engineering-rules):
 
 - Prefer idiomatic, readable code over cleverness. Write code that reads
 	naturally, as if written by a human: clear names, direct control flow and
@@ -418,9 +425,10 @@ These rules elaborate [AGENTS.md](../AGENTS.md#code-quality):
 - Keep each module focused on one concern. Keep functions under 40 lines and
 	files under 700 lines where practical; justify exceptions in the completion
 	report.
-- Handle errors explicitly. Do not use empty catch blocks or swallow
-	exceptions. Follow FOXES library diagnostics rather than configuring global
-	application logging.
+- Validate external input at its boundary. Never hardcode secrets or evaluate
+	untrusted input. Keep transport security enabled.
+- Raise contextual library exceptions. Do not use empty catch blocks, swallow
+	exceptions, or configure global application logging.
 - Write clear, polished NumPy-style public documentation following
 	[docstring conventions](docstrings.md).
 - Record intentional compromises as
@@ -477,15 +485,9 @@ tests contradict it.
   [docstring conventions](docstrings.md), including public constructors,
   methods, properties and extension hooks; automated formatting alone is not a
   docstring review.
-- Update the final `CHANGELOG.md` section. Organize it into concise user- and
-  developer-facing categories as top-level list items ending in a colon
-  (for example `- Core:`), with individual changes as indented list items.
-  Do not use Markdown subheadings for categories. Report each changed class
-  at most once, remove implementation-level detail, and verify every claim
-  against the code and the `main` release baseline. List all release bug fixes
-  under a dedicated `- Bug fixes:` category when the release contains fixes.
-  Describe what was wrong and what now works; do not present corrections as
-  new features, even when a fix is significant.
+- Update the final `CHANGELOG.md` section using the [changelog rules](#changelog).
+  Report each changed class at most once, remove implementation-level detail,
+  and verify every claim against the code and the `main` release baseline.
 - Review every `docs/source/` page for accuracy, precision, and working links
   and references. Make user-facing guides easy to follow: lead with common
   tasks and simple examples, and keep implementation detail and narrow
@@ -510,6 +512,13 @@ tests contradict it.
   `uv run pytest tests` suite.
 
 ## Focused Validation
+
+For changes that affect the [HPC design scenarios](architecture.md#hpc-design-scenarios),
+verify numerical parity on small heterogeneous cases across orders, chunk sizes,
+and applicable engines. Check scaling separately by varying turbines per farm,
+states per chunk, and wake reach; report per-rank peak memory, data transferred
+or retained between chunks, and elapsed time on the MPI cluster when available.
+Label local synthetic measurements and any untested production-scale behavior.
 
 For in-memory dataset selection, run
 `uv run pytest tests/2_models/test_dataset_states.py -q`. Regressions check
@@ -732,7 +741,25 @@ retention, defaults, explicit outputs, error handling, and unchanged wake effect
 for Downwind and Iterative using only the single engine. Binned-reduction and
 mean-field tests also cover internal use of retained ordinary point outputs.
 
+`tests/0_consistency/algorithms/test_straight_wakes.py` checks envelope dependency
+ordering, contiguous slice coverage, and state-chunk invariance for opposing
+wind directions using Jensen and Bastankhah 2014. It compares spatial
+screening against a blocked scan, including a mixed chunk where only one
+state exceeds the spatial candidate budget. It checks exact cutoff inclusion,
+rotor points straddling the cutoff, and legacy dense masks supplied by custom
+frames.
+Off-axis targets inside the axial cutoff must give the same farm and point
+results across state chunk sizes and point batches.
+Mixed rotor diameters verify receiver-side overlap and centre-only sampling
+must not introduce cycles between otherwise disconnected turbines.
+
 ### Model Coverage
+
+`tests/0_consistency/partial_wakes/test_partial_wakes.py` checks all built-in
+partial-wake classes with different source and receiver rotor diameters.
+It compares farm results against point wakes sampled on the receiving rotor,
+using radial integration for Gaussian disk averages and the exact overlap
+fraction for a centred top-hat wake.
 
 `tests/2_models/turbine_models/test_sector_management.py` covers original
 turbine identity, state-turbine selection, invalid rules, wrapped direction
@@ -894,10 +921,39 @@ format, or an example changes. Keep examples executable. The root
 `CHANGELOG.md` is the changelog source; `docs/source/CHANGELOG.md` is a symlink
 to it.
 
+### Changelog
+
 Every development change adds a concise bullet to the final version section,
-whose heading must match `project.version` from `pyproject.toml`. Add a
-user-relevant fix under that version's bug-fix grouping. Preserve the section's
-current style and keep the full-changelog link correct.
+whose heading must match `project.version` from `pyproject.toml`. Keep the
+full-changelog link correct.
+
+- Put every entry under a topic. Write each topic as a top-level list item
+  ending in a colon, with individual changes as indented bullets. Do not use
+  Markdown subheadings for topics or leave changes ungrouped.
+- Use the affected FOXES sub-package as the default topic. The standard
+  sub-package topics are **Algorithms**, **Config**, **Core**, **Data**,
+  **Engines**, **Inputs**, **Models**, and **Utils**. Also use **Examples**,
+  **Tests**, **Documentation**, and **Bug fixes** for the corresponding
+  entries. Add other topics when they fit better, following prior releases
+  for precedent. Include only topics with entries in that version.
+- Put every user-relevant correction under **Bug fixes** when writing the
+  entry, not just at release review. State what was wrong and what now works.
+  If the same change also adds a capability, document it separately under the
+  appropriate topic. Do not present the correction as a new feature.
+
+For example, a release affecting only some topics might use:
+
+```markdown
+- Core:
+  - <Describe a change to a core module.>
+- Inputs:
+  - <Describe a change to an input module.>
+- Models:
+  - <Describe a model change.>
+- Bug fixes:
+  - <Describe the first bug fix.>
+  - <Describe the second bug fix.>
+```
 
 ## CI Parity
 

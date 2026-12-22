@@ -10,9 +10,10 @@ from foxes.config import config
 from foxes.core import FData, MData, TData
 from foxes.models.wake_deflections.jimenez import JimenezDeflection
 from foxes.models.wake_deflections.no_deflection import NoDeflection
+from foxes.models.wake_frames import Streamlines2D
 from foxes.models.wake_frames import seq_dynamic_wakes
 from foxes.models.wake_frames.dynamic_wakes import DynamicWakes
-from foxes.models.wake_frames.rotor_wd import RotorWD
+from foxes.models.wake_frames.straight_mean_wd import StraightMeanWD
 from foxes.models.wake_frames.seq_dynamic_wakes import SeqDynamicWakes
 from foxes.utils import wd2uv
 
@@ -22,8 +23,9 @@ from _model_smoke_helpers import run_model_smoke
 MODEL_PATHS = [
     "foxes.models.wake_frames.dynamic_wakes:DynamicWakes",
     "foxes.models.wake_frames.farm_order:FarmOrder",
-    "foxes.models.wake_frames.rotor_wd:RotorWD",
+    "foxes.models.wake_frames.straight_mean_wd:StraightMeanWD",
     "foxes.models.wake_frames.seq_dynamic_wakes:SeqDynamicWakes",
+    "foxes.models.wake_frames.straight:Straight",
     "foxes.models.wake_frames.streamlines:Streamlines2D",
     "foxes.models.wake_frames.timelines:Timelines",
 ]
@@ -55,8 +57,70 @@ def _farm_data(hubs, fields):
     )
 
 
+@pytest.mark.parametrize("block_size", [1, 2, 4])
+def test_streamlines_projects_onto_closest_segment_across_blocks(
+    block_size, monkeypatch
+):
+    frame = Streamlines2D(100.0, chunksize_steps=block_size)
+    path = np.array(
+        [[[[1000.0, 0.0], [1100.0, 0.0], [1100.0, 100.0], [1200.0, 100.0]]]]
+    )
+    monkeypatch.setattr(frame, "_get_streamlines", lambda *args: path)
+    algo = SimpleNamespace(
+        n_turbines=1,
+        states=SimpleNamespace(output_point_vars=lambda algo: [FV.WD, FV.WS]),
+        wake_deflection=NoDeflection(),
+    )
+    fdata = _farm_data(np.array([[[1000.0, 0.0, 90.0]]]), {})
+    mdata = MData()
+    targets = TData.from_points(
+        np.array(
+            [
+                [
+                    [1105.0, 20.0, 95.0],
+                    [1110.0, -10.0, 90.0],
+                    [1050.0, 50.0, 90.0],
+                    [1200.0, 100.0, 90.0],
+                    [1230.0, 100.0, 90.0],
+                    [700.0, 7.0, 90.0],
+                ]
+            ]
+        )
+    )
+
+    projected = frame.get_wake_coos(algo, mdata, fdata, targets, 0)
+    np.testing.assert_allclose(
+        projected[0, :, 0],
+        [
+            [120.0, -5.0, 5.0],
+            [100.0, -np.sqrt(200.0), 0.0],
+            [50.0, 50.0, 0.0],
+            [300.0, 0.0, 0.0],
+            [np.nan, np.nan, 0.0],
+            [-300.0, 7.0, 0.0],
+        ],
+    )
+    ordering = frame.get_wake_coos(algo, mdata, fdata, targets, None)
+    np.testing.assert_array_equal(ordering[0, 4, 0], [330.0, 0.0, 0.0])
+
+    centreline = frame.get_centreline_points(
+        algo, mdata, fdata, 0, np.array([[-300.0, 120.0, 330.0]])
+    )
+    np.testing.assert_allclose(
+        centreline[0], [[700.0, 0.0, 90.0], [1100.0, 20.0, 90.0], [1200.0, 100.0, 90.0]]
+    )
+
+
+@pytest.mark.parametrize(
+    "step, block_size, parameter", [(0.0, 2, "step"), (100.0, 0, "chunksize_steps")]
+)
+def test_streamlines_rejects_nonpositive_projection_steps(step, block_size, parameter):
+    with pytest.raises(ValueError, match=parameter):
+        Streamlines2D(step, chunksize_steps=block_size)
+
+
 @pytest.mark.parametrize("dtype,n_points", [(np.float32, 1), (np.float64, 9)])
-def test_rotor_wd_projection_matches_matrix(dtype, n_points):
+def test_straight_mean_wd_projection_matches_matrix(dtype, n_points):
     rng = np.random.default_rng(328)
     hubs = rng.uniform(0, 1500, (4, 2, 3)).astype(dtype)
     wd = np.array([[180, 70], [270, 110], [0, 280], [360, 330]], dtype=dtype)
@@ -67,7 +131,7 @@ def test_rotor_wd_projection_matches_matrix(dtype, n_points):
     tdata = TData.from_tpoints(points, np.full(n_points, 1 / n_points))
     algo = SimpleNamespace(wake_deflection=NoDeflection())
 
-    result = RotorWD().get_wake_coos(algo, MData(), fdata, tdata, 1)
+    result = StraightMeanWD().get_wake_coos(algo, MData(), fdata, tdata, 1)
 
     expected = _matrix_projection(points, hubs[:, 1], wd[:, 1])
     assert result.dtype == expected.dtype
@@ -75,7 +139,7 @@ def test_rotor_wd_projection_matches_matrix(dtype, n_points):
     np.testing.assert_array_equal(result[0, 0, 0], np.zeros(3))
 
 
-def test_rotor_wd_preserves_nonfinite_coordinate_propagation():
+def test_straight_mean_wd_preserves_nonfinite_coordinate_propagation():
     hubs = np.zeros((1, 1, 3))
     wd = np.array([[0.0]])
     points = np.array([[[[np.inf, 2, 3]], [[1, np.nan, 4]], [[1, 2, np.inf]]]])
@@ -84,15 +148,15 @@ def test_rotor_wd_preserves_nonfinite_coordinate_propagation():
     tdata = TData.from_tpoints(points, np.ones(1))
 
     with np.errstate(invalid="raise"):
-        result = RotorWD().get_wake_coos(algo, MData(), fdata, tdata, 0)
+        result = StraightMeanWD().get_wake_coos(algo, MData(), fdata, tdata, 0)
 
     np.testing.assert_array_equal(
         result, _matrix_projection(points, hubs[:, 0], wd[:, 0])
     )
 
 
-def test_rotor_wd_preserves_deflection_near_downwind_threshold():
-    frame = RotorWD()
+def test_straight_mean_wd_preserves_deflection_near_downwind_threshold():
+    frame = StraightMeanWD()
     deflection = JimenezDeflection(rotate=True)
     algo = SimpleNamespace(wake_frame=frame, wake_deflection=deflection, n_turbines=1)
     hubs = np.array([[[0.0, 0.0, 90.0]]])

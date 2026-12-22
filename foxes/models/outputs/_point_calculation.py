@@ -162,9 +162,12 @@ def point_blocks(
     md = deepcopy(mdata, {id(mdata.extra_data): mdata.extra_data, id(points): points})
     fd = deepcopy(fdata)
     order = fd[FV.ORDER]
-    for data in (md, fd):
+    for data, ordered_vars in (
+        (md, algo.wake_frame.ordered_model_data_vars(algo)),
+        (fd, (FV.ORDER,)),
+    ):
         for variable, dims in data.dims.items():
-            if dims[:2] == (FC.STATE, FC.TURBINE) and variable != FV.ORDER:
+            if dims[:2] == (FC.STATE, FC.TURBINE) and variable not in ordered_vars:
                 values = data[variable]
                 if values.shape[1] > 1:
                     data[variable] = values[np.arange(len(order))[:, None], order]

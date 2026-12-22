@@ -153,8 +153,8 @@ Axial-induction models certify their own thrust-to-induction bounds through
 Custom laws without a certified bound can still be used for wake calculations.
 
 An infinite radius means the available bounds do not certify a finite width.
-The function is not cached, serialized, or currently used for turbine ordering
-or to skip wake contributions.
+The function is not cached or serialized. The opt-in ``straight`` wake frame
+uses it for farm turbine ordering and to omit out-of-envelope pairs.
 
 Wake model families
 ~~~~~~~~~~~~~~~~~~~
@@ -289,11 +289,70 @@ The available wake frame classes are listed
 :doc:`here in the API <_autoapi/foxes/models/wake_frames/index>`. The default model book
 contains many pre-defined wake frames, for example:
 
-* `rotor_wd`: Straight wakes, following the wind direction measured at the centre of the wake causing rotor.
-* `streamlines_<step>`: Streamline (or streaklines) following steady-state wakes, for a virtual time step of `step` seconds. See the heterogeneous-flow example.
+* ``straight_mean_wd`` (default): Order turbines by the farm-mean wind direction. Each straight wake follows the wind direction at its source turbine. ``rotor_wd`` remains a model-book alias.
+* ``straight``: Straight wakes aligned with the ambient wind direction at each hub, with sparse envelope-based ordering and contiguous target slices.
+* ``streamlines_<step>``: Follow steady-state horizontal streamlines with an
+  integration step of ``step`` metres. Wake coordinates use the closest
+  segment of the sampled trajectory. Upstream induction follows the first
+  segment's tangent and is subject to the configured maximum wake length.
+  ``streamlines_<step>_c<chunksize>`` changes the number of segments
+  projected per block, not the result. See the heterogeneous-flow example.
+  Farm ordering uses a sparse wake dependency graph when the wake, rotor
+  sampling, ground and deflection models provide compatible bounds. This
+  includes full-support bounds for Jensen and IEC 2005/2019 top-hat wakes
+  with certified growth, and finite, nondecreasing threshold contours such
+  as Gaussian contours. Full-support bounds only discard pairs that cannot
+  contribute. Threshold contours also omit nonzero farm contributions
+  outside the contour, including Gaussian tails. Point wakes are not clipped
+  to the contour. The default mode requires compatible hub-based partial
+  wakes (including Gaussian lookup), fixed hub geometry, and a finite wake
+  length. Unsupported configurations and cyclic dependencies raise errors.
+  Use ``streamlines_<step>_unclipped`` or
+  ``streamlines_<step>_c<chunksize>_unclipped`` (Python:
+  ``Streamlines2D(step, use_threshold_envelopes=False)``) to disable threshold
+  screening. If any wake then lacks a certified full-support envelope for
+  the configured geometry, the whole farm uses projection-based ordering,
+  which does not guarantee all wake dependencies are respected. This also
+  permits upstream induction, subject to the configured wake length.
 * `dyn_wakes`, `dyn_wakes_<length>`: Dynamic flow following wakes for inhomogeneous wind data, optionally with maximal wake length `length`, e.g. `length=8km` or `length=4321m`, or other values with one of those two units. See the Dynamic Wakes 1 example.
 * `timelines`, `timelines_<dt>`: Dynamic flow following wakes for spatially homogeneous wind data, optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 2 example.
 * `seq_dyn_wakes`, `seq_dyn_wakes_<dt>`: Sequential state evaluation (caution: slow, no state chunking), optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 3 example.
+
+``straight`` orders each state so that every possible envelope hit comes after
+its source. It uses the receiving rotor's reach for rotor overlap and
+checks the hub itself for centre-only sampling. It keeps the mean-wind
+projection order where it is already valid. For the other states, it sorts
+dependencies, favoring targets of recently placed sources among turbines
+that are ready.
+Each wake model uses one contiguous target slice per source column;
+pairs not reached in a particular state are still excluded inside that slice.
+
+Farm solvers obtain retained ambient hub variables and optional farm slice
+bounds and hit masks from the ``WakeFrame`` contract. Custom frames can provide these
+via ``output_farm_vars()`` and ``get_farm_wake_targets()``. A frame can return
+a dense state/source/receiver mask or supply a function that creates just one
+source's requested slice mask, as ``straight`` does with sparse hits.
+Use ``ordered_model_data_vars()`` for dimensioned model-data fields that
+``calc_order()`` already placed in turbine evaluation order.
+
+Use ``wake_frame="straight"`` in Downwind, Iterative or Sequential with
+downwind wind-deficit models that provide
+envelopes, fixed hub positions and diameters within each state, and no ground
+images or wake deflection. Non-centre quadrature requires a wake model that
+certifies a nondecreasing envelope and a partial-wake model that bounds its
+sample offsets.
+Bastankhah 2016 must not use a yaw-misalignment model. A cycle in the
+envelope-hit graph raises an error rather than dropping a dependency.
+Gaussian wake contributions are omitted for pairs outside the conservative
+four-sigma envelope. ``max_wake_length_km`` excludes dependencies when all
+possible axial stations are beyond the limit. A finite length and finite
+width bound enable spatial screening with a per-state candidate budget.
+An over-budget state uses a blocked scan without disabling screening for
+other states. Unbounded cases also use a blocked scan. Farm sweeps reuse those
+hit bounds without a second distance trim.
+Point calculations use the same axial cutoff but do not apply the farm hit
+mask to arbitrary points. The default farm results
+retain the frame's required ``AMB_HUB_WD`` field for subsequent point calculations.
 
 .. _wake-deflections:
 
@@ -354,6 +413,10 @@ can be found under the names
 * ``grid_n<n>_m<m>``: Use the same weighted quadrature as a grid rotor with
   ``n`` horizontal and ``m`` vertical points before clipping. Append ``_raw``
   for uniform weights, or use the weighted square-grid shortcut ``grid<n2>``.
+
+Top-hat overlap, Gaussian lookup, and axisymmetric quadrature use the
+receiving turbine's rotor diameter for rotor averaging. The source diameter
+still determines the wake profile.
 
 Partial wakes are selected when constructing the algorithm. Choices can be
 specified for the selected wake models:

@@ -217,6 +217,11 @@ class PrepareForOutput(DataCalcModel):
 
         # loop over targets:
         order = fdata.get(FV.ORDER)
+        ordered_vars = (
+            algo.wake_frame.ordered_model_data_vars(algo)
+            if self.reorder and FC.STATE in mdata.sizes and FC.TURBINE in mdata.sizes
+            else ()
+        )
         ssel = None
         order_inv = None
         for vrs, data in zip((vrs_mdata, vrs_fdata, vrs_tdata), (mdata, fdata, tdata)):
@@ -237,6 +242,7 @@ class PrepareForOutput(DataCalcModel):
                         # Reorder physical fields, retaining the downwind order metadata.
                         if (
                             v != FV.ORDER
+                            and (data is not mdata or v not in ordered_vars)
                             and self.reorder
                             and dta.shape[1] > 1
                             and np.any(dta != dta[0, 0, None, None])

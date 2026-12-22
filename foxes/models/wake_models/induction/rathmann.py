@@ -359,7 +359,10 @@ class Rathmann(TurbineInductionModel):
                 )
 
         # ws delta in front of rotor
-        sp_sel = (ct > 1e-8) & (x_R <= 0)
+        active = ct > 1e-8
+        if algo.has_max_wake_length:
+            active &= np.abs(wake_coos[..., 0]) <= algo.max_wake_length_km * 1e3
+        sp_sel = active & (x_R <= 0)
         if np.any(sp_sel):
             xr = x_R[sp_sel]
             induction = self.induction
@@ -372,7 +375,7 @@ class Rathmann(TurbineInductionModel):
         # ws delta behind rotor
         if not self.pre_rotor_only:
             # mirror -blockage in rotor plane
-            sp_sel = (ct > 1e-8) & (x_R > 0) & (r_R > 1)
+            sp_sel = active & (x_R > 0) & (r_R > 1)
             if np.any(sp_sel):
                 xr = x_R[sp_sel]
                 induction = self.induction

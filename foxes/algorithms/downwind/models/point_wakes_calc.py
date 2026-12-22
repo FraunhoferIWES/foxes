@@ -5,7 +5,6 @@ import numpy as np
 from typing import TYPE_CHECKING, Any, cast
 
 from foxes.core import PointDataModel
-from foxes.core.wake_frame import _targets_within_wake_length
 import foxes.variables as FV
 import foxes.constants as FC
 
@@ -115,9 +114,8 @@ class PointWakesCalculation(PointDataModel):
     ) -> dict[str, np.ndarray]:
         """Calculate point wakes for one chunk.
 
-        When a maximum wake length is configured, a source contributes to
-        a target only if at least one of its points is within that distance
-        in at least one state of the chunk.
+        When a maximum wake length is configured, the wake frame can
+        trim slice endpoints proven to be outside the axial limit.
 
         Parameters
         ----------
@@ -141,6 +139,9 @@ class PointWakesCalculation(PointDataModel):
 
         """
 
+        frame = algo.wake_frame
+        max_length = algo.max_wake_length_km * 1e3 if algo.has_max_wake_length else None
+
         def _contribute(
             gmodel: Any,
             tdata: TData,
@@ -150,33 +151,25 @@ class PointWakesCalculation(PointDataModel):
         ) -> None:
             """Helper function for contribution of wake deltas to wake results"""
 
-            tsel = None
-            wdeltas0 = wdeltas
-            if algo.has_max_wake_length:
-                tsel = _targets_within_wake_length(
+            if max_length is not None:
+                target_slice = frame.limit_wake_slice(
+                    slice(None),
                     tdata[FC.TARGETS],
-                    fdata[FV.TXYH][:, oi],
-                    algo.max_wake_length_km * 1e3,
+                    max_length,
+                    algo,
+                    fdata,
+                    oi,
+                    wmodel.name,
                 )
-                if not tsel.any():
+                if target_slice is None:
                     return
-                if tsel.all():
-                    # Isolate wake-frame metadata without copying the target arrays.
-                    tdata = tdata.get_targets_subset(slice(None))
-                    tsel = None
-                else:
-                    tdata = tdata.get_targets_subset(tsel)
-                    wdeltas = {v: d[:, tsel, ...] for v, d in wdeltas0.items()}
+                tdata = tdata.get_targets_subset(target_slice)
+                wdeltas = {v: d[:, target_slice, ...] for v, d in wdeltas.items()}
 
             # compute contributions:
             gmodel.contribute_to_point_wakes(
                 algo, mdata, fdata, tdata, oi, wdeltas, wmodel
             )
-
-            # Copy updates from a partial selection back into the original buffer.
-            if tsel is not None:
-                for v in wdeltas0.keys():
-                    wdeltas0[v][:, tsel, ...] = wdeltas[v]
 
         wmodels = (
             list(algo.wake_models.values())

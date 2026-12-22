@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-11-13
+- Supersedes: Unconditional worker collection for plain tables in
+  [ADR-0024](0024-complete-output-adoption.md).
 - Implementation reference: FOXES v1.10.5 (`dev`), not the v1.9 output API.
 
 ## Context
@@ -64,6 +66,6 @@ supplied plain table. They also cover selected rows, units, mixed output lists,
 aggregation and cleanup on failure. [ADR-0040][output-lifecycle] describes the
 output data lifecycle this path preserves.
 
-[table-source]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/foxes/models/outputs/state_turbine_table.py
-[table-tests]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/tests/2_models/test_remaining_outputs.py#L843
-[output-lifecycle]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/docs/adr/0040-explicit-output-data-lifecycle.md
+[table-source]: ../../foxes/models/outputs/state_turbine_table.py
+[table-tests]: ../../tests/2_models/test_remaining_outputs.py
+[output-lifecycle]: 0040-explicit-output-data-lifecycle.md

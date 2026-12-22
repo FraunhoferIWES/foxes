@@ -255,7 +255,16 @@ def test_downwind_uses_refreshed_ambient_rotor_samples(
         assert refreshed[FV.REWS].item() < refreshed[FV.AMB_REWS].item()
 
 
-def test_downwind_refreshes_wake_cutoff_bounds_after_rotor_growth():
+@pytest.mark.parametrize(
+    "partial_wakes, target_xy, source_diameter",
+    [
+        pytest.param("rotor_points", (1000, 0), None, id="rotor-samples"),
+        pytest.param("top_hat", (500, 130), 60.0, id="rotor-overlap"),
+    ],
+)
+def test_downwind_refreshes_wake_targets_after_rotor_growth(
+    partial_wakes, target_xy, source_diameter
+):
     class GrowRotor(foxes.core.TurbineModel):
         def output_farm_vars(self, algo):
             return [FV.D, FV.YAW]
@@ -272,9 +281,12 @@ def test_downwind_refreshes_wake_cutoff_bounds_after_rotor_growth():
         [[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]], [0.5, 0.5]
     )
     farm = foxes.WindFarm()
-    farm.add_turbine(foxes.Turbine([0, 0], turbine_models=["DTU10MW"]), verbosity=0)
     farm.add_turbine(
-        foxes.Turbine([1000, 0], turbine_models=["grow_rotor", "DTU10MW"]),
+        foxes.Turbine([0, 0], D=source_diameter, turbine_models=["DTU10MW"]),
+        verbosity=0,
+    )
+    farm.add_turbine(
+        foxes.Turbine(target_xy, turbine_models=["grow_rotor", "DTU10MW"]),
         verbosity=0,
     )
     algo = foxes.algorithms.Downwind(
@@ -282,7 +294,7 @@ def test_downwind_refreshes_wake_cutoff_bounds_after_rotor_growth():
         foxes.input.states.SingleStateStates(ws=8.0, wd=270.0, ti=0.07, rho=1.225),
         wake_models=["Jensen_linear_k007"],
         rotor_model="rotor_edges",
-        partial_wakes="rotor_points",
+        partial_wakes=partial_wakes,
         max_wake_length_km=0.97,
         mbook=book,
         verbosity=0,
@@ -290,7 +302,7 @@ def test_downwind_refreshes_wake_cutoff_bounds_after_rotor_growth():
     with foxes.Engine.new("numpy", verbosity=0):
         target = algo.calc_farm(outputs="farm_results_all").isel({FC.TURBINE: 1})
 
-    # The hub stays outside the cutoff, but the refreshed rotor edge enters it.
+    # Growth brings either the sampled rotor edge or the overlap disk into range.
     assert target[FV.D].item() == 200.0
     assert target[FV.REWS].item() < target[FV.AMB_REWS].item()
 
