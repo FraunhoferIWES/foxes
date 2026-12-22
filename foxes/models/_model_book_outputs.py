@@ -356,6 +356,15 @@ def _populate_result_variant(
                 )
             )
             arguments["variables"] = "variables" if output_type is collector else None
+            if stem == "farm_results_<variables>" and output_type is collector:
+                options["variables"] = {
+                    selection: {
+                        "variables": variables,
+                        "include_wake_frame_vars": selection == "default",
+                    }
+                    for selection, variables in variable_sets.items()
+                }
+                arguments["variables"] = None
         else:
             kwargs["variables"] = (
                 None if output_type is count else variable_sets["default"]
@@ -364,6 +373,8 @@ def _populate_result_variant(
                 kwargs["file_name"] = f"{stem}.nc"
             elif output_type is not collector:
                 kwargs["base_name"] = stem
+            elif stem == "farm_results":
+                kwargs["include_wake_frame_vars"] = True
         if output_type is count:
             options["n_states_per_file"] = int
         elif output_type is period:

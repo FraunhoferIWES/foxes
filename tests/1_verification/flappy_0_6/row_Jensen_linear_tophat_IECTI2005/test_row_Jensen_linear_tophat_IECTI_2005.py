@@ -54,7 +54,7 @@ def test():
             rotor_model=rotor,
             mbook=mbook,
             wake_models=["Jensen_linear_k007", "IECTI2005_max"],
-            wake_frame="rotor_wd",
+            wake_frame="straight_mean_wd",
             partial_wakes=["top_hat", "top_hat"],
             verbosity=1,
         )

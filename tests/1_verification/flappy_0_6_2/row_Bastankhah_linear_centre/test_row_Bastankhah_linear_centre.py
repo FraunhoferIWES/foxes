@@ -58,7 +58,7 @@ def test():
             mbook=mbook,
             rotor_model=rotor,
             wake_models=["Basta"],
-            wake_frame="rotor_wd",
+            wake_frame="straight_mean_wd",
             partial_wakes="rotor_points",
             verbosity=1,
         )

@@ -194,7 +194,7 @@ def main(argv=None):
         states,
         rotor_model=args.rotor,
         wake_models=args.wakes,
-        wake_frame="rotor_wd",
+        wake_frame="straight_mean_wd",
         partial_wakes=args.pwakes,
         mbook=mbook,
         verbosity=max(args.verbosity - 1, 0),

@@ -14,7 +14,7 @@ rules without overriding them.
 | Structure, ownership, model lifecycle and parallelization | [Architecture](docs/architecture.md) |
 | Vocabulary, symbols, dimensions and types | [Naming conventions](docs/naming-conventions.md) |
 | Public Python documentation | [Docstrings](docs/docstrings.md) |
-| Setup, code quality, tests, decisions and closure | [Development](docs/development.md) |
+| Setup, code quality, dependency boundaries, tests, decisions and closure | [Development](docs/development.md) |
 | Data handling and AI-tool use | [Data classification](docs/data-classification.md) |
 | UI, visual design or brand assets | [UI policy](#ui-design-policy) and [project visualization conventions](.github/instructions/visualization.instructions.md) |
 
@@ -67,6 +67,7 @@ Raise contextual library exceptions; do not configure application-global
 logging. For code quality, tests, documentation and model lifecycle, follow
 [development](docs/development.md), [docstrings](docs/docstrings.md), and
 [architecture](docs/architecture.md#model-lifecycle).
+Follow the [dependency boundary and approval rule](docs/development.md#dependency-boundaries).
 Do not use multiple inheritance anywhere in `foxes`; use one base class and
 composition for shared behavior.
 

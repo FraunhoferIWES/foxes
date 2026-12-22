@@ -230,6 +230,8 @@ class Bastankhah2014(GaussianWakeModel):
 
         # select targets:
         st_sel = (x > 1e-8) & (ct > 1e-8)
+        if algo.has_max_wake_length:
+            st_sel &= x <= algo.max_wake_length_km * 1e3
         if np.any(st_sel):
             # apply selection:
             x = x[st_sel]

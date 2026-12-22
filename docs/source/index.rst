@@ -2,6 +2,16 @@
 .. image:: ../../Logo_FOXES.svg
     :align: center
 
+.. versionchanged:: 1.10.5
+    The default wake frame is now named ``straight_mean_wd``. It orders turbines
+    by the farm-mean wind direction and aligns each wake with its source
+    turbine's wind direction. See :ref:`wake-frames`.
+
+.. versionadded:: 1.10.5
+    Select ``straight`` for envelope-based turbine ordering in spatially
+    varying wind. A finite wake length uses contiguous slices and an axial
+    cutoff in farm and point calculations.
+
 .. versionchanged:: 1.10.4
     Bug fixes and performance improvements.
 

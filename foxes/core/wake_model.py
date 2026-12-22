@@ -246,6 +246,11 @@ class WakeModel(Model):
         Modify wake deltas at target points using contributions from wake source
         turbines.
 
+        When a finite wake length is configured, exclude contributions beyond
+        that axial distance before superposition. Measure the distance along
+        the wake frame on the side where the model contributes (upstream for
+        blockage and downstream for wake deficits and added turbulence).
+
         Parameters
         ----------
         algo

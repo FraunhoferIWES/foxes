@@ -164,6 +164,9 @@ it as `FC`. `foxes.variables` is the source of physical field names; import it
 as `FV`. Avoid local string copies of established constants.
 
 - Farm data starts with dimensions `(FC.STATE, FC.TURBINE)`.
+- Farm wake-hit masks use `(FC.STATE, FC.TURBINE, FC.TARGET_TURBINE)`,
+  with sources on the second axis. Wake frames declare already ordered
+  model data so farm initialization does not reindex it.
 - Target variables start with `(FC.STATE, FC.TARGET, FC.TPOINT)`.
 - Target coordinates use
 	`(FC.STATE, FC.TARGET, FC.TPOINT, FC.XYH)`.
@@ -1086,8 +1089,25 @@ subprocess.
   do not provide an envelope raise `NotImplementedError` when one is requested.
   The callable takes signed wake-frame distance, preserves state and source
   identity, and is never cached or transferred between workers. Threshold
-  contours are not exact support and do not change ordering or contributions.
+  contours are not exact support; applying one is a wake-frame decision.
   See [ADR-0057](adr/0057-wake-envelopes.md).
+
+- The default `straight_mean_wd` frame uses mean-direction ordering and
+  source-local wake directions. The opt-in `straight` frame builds a
+  dependency graph per state for downwind deficit wakes in Downwind, Iterative
+  and Sequential. The `WakeFrame` contract exposes retained hub
+  inflow variables and optional chunk-local slice bounds and hit masks.
+  Downwind applies the supplied bounds without depending on the concrete
+  frame. Frames without bounds retain the usual target selection. Cyclic
+  dependencies raise an error. See
+  [ADR-0058](adr/0058-straight-wake-frame.md).
+
+- For finite wake length in farm and point calculations, the wake frame trims
+  each candidate slice to its outermost eligible in-range targets. This avoids
+  gathering targets and scattering wake deltas, but does not remove interior
+  out-of-range columns. Wake models exclude contributions beyond the axial
+  limit in their existing selections. Point-derived outputs use the point
+  calculation path.
 
 - The farm `"default"` variable set covers standard diagnostics and scientific
   point inputs, including `FV.CT`; the separate `"calc"` set is removed.
@@ -1222,10 +1242,12 @@ subprocess.
 	evaluation and shared output-model rendering, not replayed final farm results.
 	See [ADR-0014](adr/0014-sequential-animation-outputs.md).
 - [AGENTS.md](../AGENTS.md) keeps critical contributor guardrails and routes
-	detailed requirements to their owning guides. Code style is detailed in
-	[development](development.md#code-quality), lifecycle and parallelization in
-	this document, vocabulary in [naming conventions](naming-conventions.md),
-	and public Python documentation in [docstrings](docstrings.md).
+	detailed requirements to their owning guides. The development guide owns
+	[code quality](development.md#code-quality) and the
+	[dependency approval rule](development.md#dependency-boundaries). This
+	document owns runtime responsibilities, lifecycle and parallelization.
+	The [naming guide](naming-conventions.md) owns vocabulary, and the
+	[docstring guide](docstrings.md) owns public Python documentation conventions.
 - Power-mask boosts use a smooth near-rated transition and bounded
 	low-induction thrust while preserving requested power. See
 	[ADR-0007](adr/0007-smooth-power-mask-boosts.md).

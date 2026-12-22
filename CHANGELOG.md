@@ -1418,7 +1418,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Gaussian rotor lookups skip table queries in the analytical large-width
     limit. NEWA linear interpolation reuses its full-grid geometry where
     supported by SciPy.
-  - `RotorWD`, `DynamicWakes`, and `SeqDynamicWakes` use less temporary
+  - `StraightMeanWD`, `DynamicWakes`, and `SeqDynamicWakes` use less temporary
     memory when computing wake coordinates. Maximum wake length checks
     also use less time and memory in farm and point calculations.
 
@@ -1426,6 +1426,8 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.5
 
+- Rename the default wake frame to `straight_mean_wd` without changing its
+  ordering or wake geometry. Keep `rotor_wd` as a model-book alias.
 - Add a chunk-local `WakeModel.get_envelope()` radius function to all built-in
   wake models. Custom models can omit envelope support; calling `get_envelope()`
   on those models raises `NotImplementedError`. Downstream envelopes assume zero
@@ -1434,5 +1436,20 @@ This major version introduces the concept of `Engines` which handle the chunking
   Axial-induction models can certify their own induction bounds with
   `AxialInductionModel.ct2a_upper_bound()`. Existing wake calculations and
   turbine ordering are unchanged.
+- Add the opt-in `straight` wake frame for Downwind wind-deficit runs. Order
+  turbines by envelope hits and evaluate contiguous target slices without
+  dropping dependencies. Reuse valid projection orders and repair the rest in
+  batches. Cycles raise an error; out-of-envelope Gaussian pairs do not
+  contribute. Downwind consumes hub inflow declarations, slice bounds and
+  farm hit masks through the `WakeFrame` contract. The masks use a
+  source-first turbine layout and are explicitly marked as already ordered.
+- Apply finite wake length through contiguous wake-frame slices in farm and
+  point calculations, including point-derived outputs. Exclude contributions
+  beyond the axial limit even inside a slice, including upstream induction
+  and any downstream induction effects. Enable `straight` in Iterative and
+  Sequential for supported wake configurations and retain required hub fields
+  in default farm results.
+- Require approval for explicit dependencies on derived classes and direct
+  contributors to use the owning component's contract instead.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5](https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5)

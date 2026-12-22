@@ -46,7 +46,7 @@ def test():
         mbook=mbook,
         rotor_model="centre",
         wake_models=["Jensen_linear_k007"],
-        wake_frame="rotor_wd",
+        wake_frame="straight_mean_wd",
         partial_wakes={"Jensen_linear_k007": "centre"},
         verbosity=0,
     )

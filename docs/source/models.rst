@@ -153,8 +153,8 @@ Axial-induction models certify their own thrust-to-induction bounds through
 Custom laws without a certified bound can still be used for wake calculations.
 
 An infinite radius means the available bounds do not certify a finite width.
-The function is not cached, serialized, or currently used for turbine ordering
-or to skip wake contributions.
+The function is not cached or serialized. The opt-in ``straight`` wake frame
+uses it for farm turbine ordering and to omit out-of-envelope pairs.
 
 Wake model families
 ~~~~~~~~~~~~~~~~~~~
@@ -289,11 +289,41 @@ The available wake frame classes are listed
 :doc:`here in the API <_autoapi/foxes/models/wake_frames/index>`. The default model book
 contains many pre-defined wake frames, for example:
 
-* `rotor_wd`: Straight wakes, following the wind direction measured at the centre of the wake causing rotor.
+* ``straight_mean_wd`` (default): Order turbines by the farm-mean wind direction. Each straight wake follows the wind direction at its source turbine. ``rotor_wd`` remains a model-book alias.
+* ``straight``: Straight wakes aligned with the ambient wind direction at each hub, with envelope-based ordering and target slicing in ``Downwind`` farm calculations.
 * `streamlines_<step>`: Streamline (or streaklines) following steady-state wakes, for a virtual time step of `step` seconds. See the heterogeneous-flow example.
 * `dyn_wakes`, `dyn_wakes_<length>`: Dynamic flow following wakes for inhomogeneous wind data, optionally with maximal wake length `length`, e.g. `length=8km` or `length=4321m`, or other values with one of those two units. See the Dynamic Wakes 1 example.
 * `timelines`, `timelines_<dt>`: Dynamic flow following wakes for spatially homogeneous wind data, optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 2 example.
 * `seq_dyn_wakes`, `seq_dyn_wakes_<dt>`: Sequential state evaluation (caution: slow, no state chunking), optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 3 example.
+
+``straight`` orders each state so that every possible envelope hit comes after
+its source. It considers rotor overlap, not just whether the target hub is
+inside the envelope. It keeps the mean-wind projection order in states where
+that order is already valid. It sorts dependencies for the other states in
+one batch, favoring targets of recently placed sources among turbines that are
+ready. Each wake model uses one contiguous target slice per source column;
+pairs not reached in a particular state are still excluded inside that slice.
+
+Farm solvers obtain retained ambient hub variables and optional farm slice
+bounds and hit masks from the ``WakeFrame`` contract. Custom frames can provide these
+via ``output_farm_vars()`` and ``get_farm_wake_targets()``.
+The farm hit mask indexes states, source turbines, and target turbines in that
+order. Use ``ordered_model_data_vars()`` for model-data fields that
+``calc_order()`` already placed in turbine evaluation order.
+
+Use ``wake_frame="straight"`` in Downwind, Iterative or Sequential with
+downwind wind-deficit models that provide
+envelopes, fixed hub positions and diameters within each state, and no ground
+images or wake deflection. Non-centre quadrature requires a built-in wake model
+with a nondecreasing envelope and a supported rotor sampling model.
+Bastankhah 2016 must not use a yaw-misalignment model. A cycle in the
+envelope-hit graph raises an error rather than dropping a dependency.
+Gaussian wake contributions are omitted for pairs outside the conservative
+four-sigma envelope. ``max_wake_length_km`` can further trim the farm slice
+at either end and cuts off contributions beyond the axial distance without
+changing the order. Point calculations also apply the axial cutoff but do
+not apply the farm hit mask to arbitrary points. The default farm results
+retain the frame's required ``AMB_HUB_WD`` field for subsequent point calculations.
 
 .. _wake-deflections:
 

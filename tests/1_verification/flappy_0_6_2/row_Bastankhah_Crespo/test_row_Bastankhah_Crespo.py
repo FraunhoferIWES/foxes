@@ -61,7 +61,7 @@ def test():
             mbook=mbook,
             rotor_model=rotor,
             wake_models=["Basta", "Crespo"],
-            wake_frame="rotor_wd",
+            wake_frame="straight_mean_wd",
             partial_wakes=["axiwake6", "top_hat"],
             verbosity=1,
         )

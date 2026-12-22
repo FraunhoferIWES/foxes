@@ -371,7 +371,10 @@ class SelfSimilar(TurbineInductionModel):
                 )
 
         # select values
-        sp_sel = (ct > 1e-8) & (x_R <= 0)  # upstream
+        active = ct > 1e-8
+        if algo.has_max_wake_length:
+            active &= np.abs(wake_coos[..., 0]) <= algo.max_wake_length_km * 1e3
+        sp_sel = active & (x_R <= 0)  # upstream
         if np.any(sp_sel):
             # velocity eqn 10 from [1]
             xr = x_R[sp_sel]
@@ -381,7 +384,7 @@ class SelfSimilar(TurbineInductionModel):
 
         # set area behind to mirrored value EXCEPT for area behind turbine
         if not self.pre_rotor_only:
-            sp_sel = (ct > 1e-8) & (x_R > 0) & (r_R > 1)
+            sp_sel = active & (x_R > 0) & (r_R > 1)
             if np.any(sp_sel):
                 # velocity eqn 10 from [1]
                 xr = x_R[sp_sel]

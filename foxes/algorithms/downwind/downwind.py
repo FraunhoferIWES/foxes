@@ -53,7 +53,7 @@ class Downwind(Algorithm):
         states: States,
         wake_models: list[str],
         rotor_model: str = "centre",
-        wake_frame: str = "rotor_wd",
+        wake_frame: str = "straight_mean_wd",
         wake_deflection: str = "no_deflection",
         partial_wakes: dict[str, str] | list[str] | str | None = None,
         ground_models: dict[str, str] | list[str] | str | None = None,
@@ -93,10 +93,12 @@ class Downwind(Algorithm):
         mbook
             The model book
         max_wake_length_km
-            The inclusive distance limit from the wake source in kilometres.
-            A target is evaluated in the whole chunk if any of its points
-            reaches this limit or is closer in any state. ``None`` disables
-            this filter.
+            The inclusive axial cutoff in kilometres. Wake models exclude
+            contributions past this distance downstream, or upstream for
+            turbine induction. Farm and point calculations also trim the
+            contiguous target slice using the same limit on three-dimensional
+            source-to-point distance in any state of the chunk. ``None``
+            disables both limits.
         population_params
             The population parameters. If provided, this will be
             used to create the population model.
@@ -1113,6 +1115,15 @@ class Downwind(Algorithm):
             raise ValueError(
                 f"Cannot calculate point results without farm results for ambient = {ambient}"
             )
+        if farm_results is not None and point_results is None and not ambient:
+            missing = set(self.wake_frame.output_farm_vars(self)).difference(
+                farm_results
+            )
+            if missing:
+                raise ValueError(
+                    f"Wake frame '{self.wake_frame.name}': Point calculations require "
+                    f"farm fields {sorted(missing)}"
+                )
         if farm_results is None:
             farm_results = Dataset(
                 coords={
@@ -1561,7 +1572,13 @@ class Downwind(Algorithm):
                         "farm_results_default"
                     ].fdata_variables
                     assert default_vars is not None
-                    fdata_vars = list(dict.fromkeys(default_vars + fdata_vars))
+                    fdata_vars = list(
+                        dict.fromkeys(
+                            default_vars
+                            + fdata_vars
+                            + self.wake_frame.output_farm_vars(self)
+                        )
+                    )
                 farm_results = self.calc_farm(
                     outputs=fm.outputs.FarmResultsOutput(variables=fdata_vars),
                     calc_parameters=calc_parameters,

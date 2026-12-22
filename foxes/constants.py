@@ -26,6 +26,10 @@ TURBINE = "turbine"
 """ Wind turbine identifier
 """
 
+TARGET_TURBINE = "target_turbine"
+""" Receiving turbine axis in a farm turbine-pair array.
+"""
+
 TNAME = "tname"
 """ Wind turbine name identifier
 """
@@ -48,6 +52,10 @@ TPOINTS = "target_points"
 
 TWEIGHTS = "tpoint_weights"
 """ Target point weights identifier
+"""
+
+FARM_WAKE_HITS = "farm_wake_hits"
+""" Boolean farm wake hits on (state, target, target point).
 """
 
 POINT = "point"

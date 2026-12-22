@@ -45,7 +45,9 @@ def main(argv=None):
     parser.add_argument(
         "-p", "--pwakes", help="The partial wakes models", default=None, nargs="+"
     )
-    parser.add_argument("-f", "--frame", help="The wake frame", default="rotor_wd")
+    parser.add_argument(
+        "-f", "--frame", help="The wake frame", default="straight_mean_wd"
+    )
     parser.add_argument("--var", help="The plot variable", default=FV.WS)
     parser.add_argument(
         "-nit",

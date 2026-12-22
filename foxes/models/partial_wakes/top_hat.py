@@ -173,6 +173,8 @@ class PartialTopHat(PartialCentre):
         )
 
         sel0 = (ct > 1e-8) & (x > 1e-8)
+        if algo.has_max_wake_length:
+            sel0 &= x <= algo.max_wake_length_km * 1e3
         if np.any(sel0):
             R = np.linalg.norm(yz, axis=-1)
             del yz

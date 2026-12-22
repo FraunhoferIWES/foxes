@@ -298,7 +298,9 @@ def main() -> None:
         default=["Jensen_linear_k007"],
         nargs="+",
     )
-    parser.add_argument("-f", "--frame", help="The wake frame", default="rotor_wd")
+    parser.add_argument(
+        "-f", "--frame", help="The wake frame", default="straight_mean_wd"
+    )
     parser.add_argument("-e", "--engine", help="The engine", default=None)
     parser.add_argument(
         "-n", "--n_procs", help="The number of processes", default=None, type=int

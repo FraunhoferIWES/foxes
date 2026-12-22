@@ -96,7 +96,7 @@ def test():
                 mbook=mbook,
                 rotor_model=rotor,
                 wake_models=["Bastankhah025_linear_k002"],
-                wake_frame="rotor_wd",
+                wake_frame="straight_mean_wd",
                 partial_wakes=pwake,
                 verbosity=1,
             )
@@ -187,7 +187,7 @@ def test_gaussian_lookup_close_to_axiwake9_bastankhah2014(
             mbook=mbook,
             rotor_model="centre",
             wake_models=["Bastankhah2014_linear_k004"],
-            wake_frame="rotor_wd",
+            wake_frame="straight_mean_wd",
             partial_wakes=pwake,
             verbosity=0,
         )
@@ -270,7 +270,7 @@ def test_gaussian_lookup_matches_grid100_for_x_y_range(
             mbook=mbook,
             rotor_model=rotor_model,
             wake_models=["Bastankhah2014_linear_k004"],
-            wake_frame="rotor_wd",
+            wake_frame="straight_mean_wd",
             partial_wakes=pwake,
             verbosity=0,
         )

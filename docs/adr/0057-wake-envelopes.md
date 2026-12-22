@@ -36,8 +36,10 @@ Each model's radius calculation requires distances and rotor diameters and
 uses the same default bounds as the public factory: `ti_max=0.5`, `k_max=0.3`,
 and `amb_ti_min=0.001`. Callers must override these defaults if they do not
 bound the actual inputs. When the supplied bounds do not imply a finite width,
-the function returns infinity on the modeled side. The envelopes do not
-change wake evaluation, coordinate transforms, or ordering.
+the function returns infinity on the modeled side. The envelope API itself
+does not change wake evaluation, coordinate transforms, or ordering. The
+opt-in frame that consumes the API is described in
+[ADR-0058](0058-straight-wake-frame.md).
 
 ## Verification
 

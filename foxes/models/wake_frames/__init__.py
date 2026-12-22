@@ -2,7 +2,8 @@
 Wake frame models.
 """
 
-from .rotor_wd import RotorWD as RotorWD
+from .straight_mean_wd import StraightMeanWD as StraightMeanWD
+from .straight import Straight as Straight
 from .streamlines import Streamlines2D as Streamlines2D
 from .timelines import Timelines as Timelines
 from .farm_order import FarmOrder as FarmOrder

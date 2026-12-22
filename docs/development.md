@@ -19,10 +19,6 @@ When fixing a bug, ask whether the same cause can affect sibling models or
 implementations, including future ones. Fix it at the shared owner when
 possible. Consult the requester before implementing an isolated workaround.
 
-Keep responsibilities with their owners. Algorithms coordinate execution;
-they should not contain special cases for individual rotors, states readers,
-or other models' internals.
-
 ## Forward-Only Development
 
 FOXES development is strictly forward-looking by default under
@@ -402,9 +398,21 @@ direct view of the public contract.
 
 Do not treat `build/lib/foxes/` as source. The maintained package is `foxes/`.
 
+### Dependency Boundaries
+
+Do not explicitly import or reference a derived class without the user's
+prior, explicit approval. Depend on contracts rather than checking for or
+special-casing subclasses. Keep implementation-specific behavior with the
+component that owns it.
+
+Algorithms coordinate execution; they should not contain special cases for
+individual rotors, states readers, or other models' internals. See
+[module boundaries](architecture.md#module-boundaries) for where those
+responsibilities belong.
+
 ## Code Quality
 
-These rules elaborate [AGENTS.md](../AGENTS.md#code-quality):
+These rules elaborate the [engineering rules](../AGENTS.md#engineering-rules):
 
 - Prefer idiomatic, readable code over cleverness. Write code that reads
 	naturally, as if written by a human: clear names, direct control flow and
@@ -731,6 +739,10 @@ covered by `tests/0_consistency/test_output_grids.py`.
 retention, defaults, explicit outputs, error handling, and unchanged wake effects
 for Downwind and Iterative using only the single engine. Binned-reduction and
 mean-field tests also cover internal use of retained ordinary point outputs.
+
+`tests/0_consistency/algorithms/test_straight_wakes.py` checks envelope dependency
+ordering, contiguous slice coverage, and state-chunk invariance for opposing
+wind directions using Jensen and Bastankhah 2014.
 
 ### Model Coverage
 

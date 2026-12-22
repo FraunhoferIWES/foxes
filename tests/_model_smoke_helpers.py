@@ -560,7 +560,7 @@ def _run_state_smoke(cls, tmp_path):
         states,
         rotor_model=rotor,
         wake_models=wakes,
-        wake_frame="rotor_wd",
+        wake_frame="straight_mean_wd",
         partial_wakes=None,
         verbosity=0,
     )
@@ -1211,7 +1211,7 @@ def _run_wake_deflection_smoke(cls):
 
 def _run_wake_frame_smoke(cls):
     name = cls.__name__
-    if name == "RotorWD":
+    if name in ("StraightMeanWD", "Straight"):
         frame = cls()
         states = foxes.input.states.SingleStateStates(
             ws=8.0, wd=270.0, ti=0.08, rho=1.225

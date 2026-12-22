@@ -222,8 +222,10 @@ def _populate_wake_frames(book: ModelBook) -> None:
     """
     book.wake_frames = FDict(
         _name="wake_frames",
-        rotor_wd=fm.wake_frames.RotorWD(),
-        rotor_wd_farmo=fm.wake_frames.FarmOrder(),
+        straight_mean_wd=fm.wake_frames.StraightMeanWD(),
+        rotor_wd=fm.wake_frames.StraightMeanWD(),
+        straight_mean_wd_farmo=fm.wake_frames.FarmOrder(),
+        straight=fm.wake_frames.Straight(),
     )
     book.wake_frames.add_factory(
         fm.wake_frames.Streamlines2D,

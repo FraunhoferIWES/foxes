@@ -200,6 +200,8 @@ class Bastankhah2016Model(Model):
 
         # select targets:
         st_sel = (x > 1e-8) & (ct > 1e-8)
+        if algo.has_max_wake_length:
+            st_sel &= x <= algo.max_wake_length_km * 1e3
         if np.any(st_sel):
             # get ws:
             ws = super().get_data(

@@ -15,10 +15,11 @@ if TYPE_CHECKING:
     from foxes.core.data import FData, MData, TData
 
 
-class RotorWD(WakeFrame):
-    """
-    Align the first axis for each rotor with the
-    local normalized wind direction.
+class StraightMeanWD(WakeFrame):
+    """Straight wakes with turbine ordering based on the farm-mean wind direction.
+
+    The mean is used only for ordering. Each wake's coordinates use the
+    direction at its source turbine.
     """
 
     def __init__(self, var_wd: str = FV.WD, **kwargs: Any) -> None:

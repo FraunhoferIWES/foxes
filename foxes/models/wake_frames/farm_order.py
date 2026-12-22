@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from foxes.config import config
 from foxes.core import WakeFrame
 
-from .rotor_wd import RotorWD
+from .straight_mean_wd import StraightMeanWD
 
 if TYPE_CHECKING:
     from foxes.core.algorithm import Algorithm
@@ -70,7 +70,7 @@ class FarmOrder(WakeFrame):
 
         """
         if self.base_frame is None:
-            self.base_frame = RotorWD()
+            self.base_frame = StraightMeanWD()
         return super().initialize(
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 
 from foxes.core import FarmDataModel, TData
-from foxes.core.wake_frame import _targets_within_wake_length, _wake_target_radii
+from foxes.core.wake_frame import _wake_target_radii
 import foxes.constants as FC
 import foxes.variables as FV
 
@@ -80,6 +80,9 @@ class FarmWakesCalculation(FarmDataModel):
                 "Require iterative algorithm"
             )
         downwind = True in directions
+        frame = algo.wake_frame
+        max_length = algo.max_wake_length_km * 1e3 if algo.has_max_wake_length else None
+        wake_targets = frame.get_farm_wake_targets(algo, mdata, fdata)
 
         # Reuse the rotor points, ambient samples and weights from the ambient pass.
         rotor = algo.rotor_model
@@ -119,7 +122,7 @@ class FarmWakesCalculation(FarmDataModel):
                 )
                 pwake2wmodels[pwake] = wmodels
                 points = pwake2tdata[pwake][FC.TARGETS]
-                if algo.has_max_wake_length and points.shape[2] > 1:
+                if max_length is not None and points.shape[2] > 1:
                     target_radii[pwake] = _wake_target_radii(points, fdata[FV.TXYH])
 
         # Keep each wake model's accumulated contributions separate until finalization.
@@ -135,30 +138,36 @@ class FarmWakesCalculation(FarmDataModel):
 
             pwake = algo.partial_wakes[wname]
             targets = pwake2tdata[pwake]
-            tsel = None
-            if algo.has_max_wake_length:
+            selection = wake_targets.get(wname)
+            hits = None if selection is None else selection[1][:, source_index]
+            if max_length is not None:
                 hubs = fdata[FV.TXYH]
-                tsel = _targets_within_wake_length(
-                    targets[FC.TARGETS][:, target_slice],
+                limited_slice = frame.limit_wake_slice(
+                    target_slice,
+                    targets[FC.TARGETS],
                     hubs[:, source_index],
-                    algo.max_wake_length_km * 1e3,
-                    (hubs[:, target_slice], target_radii[pwake][target_slice])
-                    if pwake in target_radii
-                    else None,
+                    max_length,
+                    (hubs, target_radii[pwake]) if pwake in target_radii else None,
+                    hits,
                 )
-                if not tsel.any():
+                if limited_slice is None:
                     return
-                if tsel.all():
-                    tsel = None
+                target_slice = limited_slice
+            if hits is not None:
+                hits = hits[:, target_slice]
+                if not hits.any():
+                    return
 
             # Use the same target slice for evaluation and in-place accumulation.
             s = np.s_[:, target_slice]
             tdata = cast(TData, targets.get_slice([FC.STATE, FC.TARGET], s))
-            wdelta0 = {v: d[s] for v, d in wake_deltas[wname].items()}
-            wdelta = wdelta0
-            if tsel is not None:
-                tdata = tdata.get_targets_subset(tsel)
-                wdelta = {v: d[:, tsel, ...] for v, d in wdelta0.items()}
+            if hits is not None:
+                tdata.add(
+                    FC.FARM_WAKE_HITS,
+                    np.broadcast_to(hits[..., None], tdata[FC.TARGETS].shape[:3]),
+                    (FC.STATE, FC.TARGET, FC.TPOINT),
+                )
+            wdelta = {v: d[s] for v, d in wake_deltas[wname].items()}
 
             algo.ground_models[wname].contribute_to_farm_wakes(
                 algo,
@@ -170,11 +179,6 @@ class FarmWakesCalculation(FarmDataModel):
                 algo.wake_models[wname],
                 pwake,
             )
-
-            # Boolean indexing copied the buffers, so write the updates back.
-            if tsel is not None:
-                for v in wdelta0.keys():
-                    wdelta0[v][:, tsel, ...] = wdelta[v]
 
         def _refresh_rotor(oi: int) -> bool:
             """Refresh the selected rotor and report changes to wake target inputs."""
@@ -317,8 +321,16 @@ class FarmWakesCalculation(FarmDataModel):
                 _evaluate(oi)
             if i < n_turbines - 1:
                 # Batch this source's contributions using the current target inputs.
-                targets = slice(oi + 1, None) if downwind else slice(oi)
                 for wname in algo.wake_models:
+                    selection = wake_targets.get(wname)
+                    if selection is None:
+                        targets = slice(oi + 1, None) if downwind else slice(oi)
+                    else:
+                        bounds, _ = selection
+                        slice_start, slice_stop = bounds[oi]
+                        if slice_start == slice_stop:
+                            continue
+                        targets = slice(slice_start, slice_stop)
                     _contribute(wname, oi, targets)
 
         return {v: fdata[v] for v in self.output_farm_vars(algo)}
