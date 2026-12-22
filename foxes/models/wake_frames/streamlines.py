@@ -18,6 +18,8 @@ from ._dependency_graph import in_sweep_order, repair_order, sweep_targets
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from foxes.core.wake_frame import _WakeTargetBounds, _WakeTargetHits
     from numpy.typing import ArrayLike
 
     from foxes.core.algorithm import Algorithm
@@ -132,16 +134,7 @@ class Streamlines2D(WakeFrame):
         envelopes = self._ordering_envelopes(algo, mdata, fdata, length)
 
         # Use the mean direction as a priority, not as the dependency geometry.
-        hubs = fdata[FV.TXYH]
-        wind = wd2uv(fdata[FV.WD])
-        if not np.isfinite(hubs).all() or not np.isfinite(wind).all():
-            raise ValueError(
-                f"{self.name}: Wake ordering requires finite hub coordinates and directions"
-            )
-        distance = np.einsum("std,sd->st", hubs[..., :2], wind.mean(axis=1))
-        order = np.lexsort((hubs[..., 2], hubs[..., 1], hubs[..., 0], distance)).astype(
-            config.dtype_int, copy=False
-        )
+        order = self.calc_ambient_order(algo, mdata, fdata)
         key = self.var("ordered_hits")
         if envelopes is None:
             mdata.extra_data[key] = {}
@@ -159,6 +152,44 @@ class Streamlines2D(WakeFrame):
             name: in_sweep_order(graph, rank) for name, graph in hits.items()
         }
         return order
+
+    def calc_ambient_order(
+        self, algo: Algorithm, mdata: MData, fdata: FData
+    ) -> np.ndarray:
+        """Return the mean-direction projection order without wake tests.
+
+        A waked solve uses this projection as its initial ordering priority
+        and enforces wake dependencies separately.
+
+        Parameters
+        ----------
+        algo
+            The calculation algorithm.
+        mdata
+            The chunk's model data.
+        fdata
+            Hub positions and ambient directions in farm order.
+
+        Returns
+        -------
+        order
+            Original turbine indices in evaluation order on ``(state, turbine)``.
+
+        Raises
+        ------
+        ValueError
+            If hub coordinates or directions are nonfinite.
+        """
+        hubs = fdata[FV.TXYH]
+        wind = wd2uv(fdata[FV.WD])
+        if not np.isfinite(hubs).all() or not np.isfinite(wind).all():
+            raise ValueError(
+                f"{self.name}: Turbine ordering requires finite hub coordinates and directions"
+            )
+        distance = np.einsum("std,sd->st", hubs[..., :2], wind.mean(axis=1))
+        return np.lexsort((hubs[..., 2], hubs[..., 1], hubs[..., 0], distance)).astype(
+            config.dtype_int, copy=False
+        )
 
     def _wake_length(self, algo: Algorithm) -> float:
         """Return the finite axial limit in metres."""
@@ -277,7 +308,7 @@ class Streamlines2D(WakeFrame):
         paths: np.ndarray,
         envelopes: dict[str, _Envelope],
         state: int,
-    ) -> tuple[np.ndarray, np.ndarray, float]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
         """Bound each source's possible hits by a sphere around its whole path."""
         # A sphere around the path box covers the full path plus the widest wake.
         lo = np.where(np.isfinite(paths), paths, np.inf).min(axis=1)
@@ -293,7 +324,36 @@ class Streamlines2D(WakeFrame):
             * np.finfo(config.dtype_double).eps
             * max(1.0, np.abs(hubs).max(), np.abs(centres).max(), reach.max())
         )
-        return centres, reach + tolerance, tolerance
+        return centres, reach + tolerance, width, tolerance
+
+    def _path_candidates(
+        self,
+        tree: cKDTree,
+        path: np.ndarray,
+        height: float,
+        width: float,
+    ) -> np.ndarray:
+        """Find the union of hubs in wake-width-scale blocks along one path."""
+        n_segments = len(path) - 1
+        block_size = max(1, int(min(n_segments, width / self.step)))
+        starts = np.arange(0, n_segments, block_size)
+
+        # Bound each block by all its segment endpoints, including those on bends.
+        lo = np.minimum.reduceat(np.minimum(path[:-1], path[1:]), starts, axis=0)
+        hi = np.maximum.reduceat(np.maximum(path[:-1], path[1:]), starts, axis=0)
+        half = 0.5 * (hi - lo)
+        centres = np.column_stack((lo + half, np.full(len(starts), height)))
+        reach = np.linalg.norm(half, axis=1) + width
+
+        # Bound the joint query even when many blocks include the same hubs.
+        batch = max(1, _ORDER_TARGET_BLOCK**2 // tree.n)
+        candidates = np.empty(0, dtype=np.intp)
+        for start in range(0, len(starts), batch):
+            s = slice(start, start + batch)
+            rows = tree.query_ball_point(centres[s], reach[s], return_sorted=False)
+            found = np.concatenate(rows).astype(np.intp, copy=False)
+            candidates = np.union1d(candidates, found)
+        return candidates
 
     def _state_hits(
         self,
@@ -310,19 +370,23 @@ class Streamlines2D(WakeFrame):
         hubs = fdata[FV.TXYH][state]
         if tree is None:
             tree = cKDTree(hubs)
-        centres, reach, tolerance = self._spatial_queries(hubs, paths, envelopes, state)
+        centres, reach, width, tolerance = self._spatial_queries(
+            hubs, paths, envelopes, state
+        )
         rows: dict[str, list[np.ndarray]] = {name: [] for name in envelopes}
         cols: dict[str, list[np.ndarray]] = {name: [] for name in envelopes}
         # Every sphere includes its own hub. Skip isolated sources in one query.
         counts = tree.query_ball_point(centres, reach, return_length=True)
         for source in np.flatnonzero(counts > 1):
-            candidates = np.asarray(
-                tree.query_ball_point(
-                    centres[source], reach[source], return_sorted=False
-                ),
-                dtype=np.intp,
+            candidates = self._path_candidates(
+                tree,
+                paths[source],
+                hubs[source, 2],
+                width[source] + tolerance,
             )
             candidates = candidates[candidates != source]
+            if not candidates.size:
+                continue
             contours = self._source_contours(
                 algo, mdata, fdata, envelopes, state, source
             )
@@ -397,8 +461,8 @@ class Streamlines2D(WakeFrame):
 
     def get_farm_wake_targets(
         self, algo: Algorithm, mdata: MData, fdata: FData
-    ) -> dict[str, tuple[np.ndarray, np.ndarray | Callable[[int, slice], np.ndarray]]]:
-        """Return ordered slice bounds and mask functions for this worker's farm chunk.
+    ) -> dict[str, tuple[_WakeTargetBounds, _WakeTargetHits]]:
+        """Return disjoint target runs and hit masks for this worker's farm chunk.
 
         If an iterative pass starts without ordering metadata, rebuild the
         graphs from its already ordered farm data. Uncertified wakes in the
@@ -419,7 +483,7 @@ class Streamlines2D(WakeFrame):
                     algo, mdata, fdata, envelopes, length
                 ).items()
             }
-        return sweep_targets(hits, n_states)
+        return sweep_targets(hits, n_states, disjoint=True)
 
     def _get_streamlines(
         self,
@@ -465,11 +529,16 @@ class Streamlines2D(WakeFrame):
         order: np.ndarray,
     ) -> np.ndarray:
         """Integrate horizontal knots with only one height-bearing query buffer."""
-        n_steps = max(1, int(np.ceil(self._wake_length(algo) / self.step))) + 1
-        wpoints = np.empty((*hubs.shape[:2], n_steps, 2), dtype=config.dtype_double)
+        # A zero wake length still needs a first tangent for coordinate queries.
+        length = self._wake_length(algo) or self.step
+        n_segments = max(1, int(np.ceil(np.nextafter(length / self.step, -np.inf))))
+        wpoints = np.empty(
+            (*hubs.shape[:2], n_segments + 1, 2), dtype=config.dtype_double
+        )
         wpoints[:, :, 0] = hubs[..., :2]
         query = hubs.astype(config.dtype_double, copy=True)
-        for i_step in range(1, n_steps):
+        rounding_error = np.zeros_like(wpoints[:, :, 0])
+        for i_step in range(1, n_segments + 1):
             tdata = TData.from_points(points=query, mdata=mdata)
             directions = algo.states.calculate(algo, mdata, fdata, tdata)[FV.WD][..., 0]
             invalid = ~np.isfinite(directions)
@@ -480,7 +549,12 @@ class Streamlines2D(WakeFrame):
                     f"{self.name}: Nonfinite wind direction at state {label!r}, "
                     f"turbine column {order[state, source]}, step {i_step - 1}"
                 )
-            query[..., :2] += wd2uv(directions) * self.step
+            # Compensate repeated additions and shorten the final step to the cutoff.
+            ds = self.step if i_step < n_segments else length - (i_step - 1) * self.step
+            previous = wpoints[:, :, i_step - 1]
+            displacement = wd2uv(directions) * ds - rounding_error
+            query[..., :2] = previous + displacement
+            rounding_error = (query[..., :2] - previous) - displacement
             wpoints[:, :, i_step] = query[..., :2]
 
         if self.intersection_error:
@@ -598,9 +672,9 @@ class Streamlines2D(WakeFrame):
         horizontal plane, breaking ties in favour of earlier segments.
         The first segment extends upstream so induction is not limited by
         the integration step. Only the all-source projection extends the final
-        segment downstream; single-source wake coordinates beyond it are NaN.
-        Single-source
-        coordinates pass through the configured wake deflection.
+        segment downstream. A single-source projection returns NaN if the
+        physical endpoint is closest and the target lies beyond it.
+        Single-source coordinates pass through the configured wake deflection.
         Farm targets excluded by the ordered envelope mask get a negative
         axial coordinate; point calculations do not supply this mask.
 
@@ -629,7 +703,7 @@ class Streamlines2D(WakeFrame):
             else fdata[FV.TXYH][:, downwind_index, None]
         )
         hits = tdata.get(FC.FARM_WAKE_HITS) if downwind_index is not None else None
-        wake_length = self._wake_length(algo) if downwind_index is not None else None
+        wake_length = self._wake_length(algo)
         if hits is None or hits.all():
             self._project(
                 points,
@@ -674,7 +748,8 @@ class Streamlines2D(WakeFrame):
     ) -> np.ndarray:
         """Return axial and signed radial coordinates, optionally in a NaN-filled view."""
         n_segments = wpoints.shape[2] - 1
-        path_length = n_segments * self.step
+        path_length = wake_length or n_segments * self.step
+        last_step = path_length - (n_segments - 1) * self.step
         tolerance = (
             16
             * np.finfo(wpoints.dtype).eps
@@ -707,15 +782,20 @@ class Streamlines2D(WakeFrame):
             cross = dy * nx - dx * ny
             del dx, dy
 
-            # Allow the end rays to compete with the finite segments.
-            if n_segments == 1:
-                offset = along.copy()
-            else:
-                offset = np.clip(along, 0.0, length)
-                if start == 0:
-                    offset[..., 0] = np.minimum(along[..., 0], length[..., 0])
-                if stop == n_segments:
-                    offset[..., -1] = np.maximum(along[..., -1], 0.0)
+            # Compare finite segments, except for the explicitly supported rays.
+            offset = np.clip(along, 0.0, length)
+            if start == 0:
+                np.minimum(along[..., 0], length[..., 0], out=offset[..., 0])
+            beyond = None
+            if stop == n_segments:
+                if downstream_extension:
+                    np.copyto(
+                        offset[..., -1],
+                        along[..., -1],
+                        where=along[..., -1] > length[..., -1],
+                    )
+                else:
+                    beyond = along[..., -1] > length[..., -1] + tolerance
             along -= offset
             np.square(along, out=along)
             along += cross**2
@@ -729,18 +809,15 @@ class Streamlines2D(WakeFrame):
                 distance = np.take_along_axis(offset, nearest, axis=-1)[..., 0]
                 segment = nearest[..., 0]
                 scale = np.take_along_axis(length, nearest, axis=-1)[..., 0]
-                axial = (start + segment + distance / scale) * self.step
+                station = start + segment
+                ds = np.where(station == n_segments - 1, last_step, self.step)
+                axial = station * self.step + (distance / scale) * ds
                 side = np.take_along_axis(cross, nearest, axis=-1)[..., 0]
                 lateral = np.copysign(np.sqrt(dist2), side)
-                if not downstream_extension and stop == n_segments:
-                    beyond = axial > path_length + tolerance
-                    axial[beyond] = np.nan
-                    lateral[beyond] = np.nan
-                    np.copyto(
-                        axial,
-                        path_length,
-                        where=np.abs(axial - path_length) <= tolerance,
-                    )
+                if beyond is not None:
+                    outside = beyond & (station == n_segments - 1)
+                    axial[outside] = np.nan
+                    lateral[outside] = np.nan
                 if wake_length is not None and wake_length > 0:
                     np.copyto(
                         axial,
@@ -795,6 +872,7 @@ class Streamlines2D(WakeFrame):
         wpoints = self._get_streamlines(algo, mdata, fdata, downwind_index)[:, 0]
         n_steps = wpoints.shape[1]
         xs = self.step * np.arange(n_steps)
+        xs[-1] = self._wake_length(algo) or self.step
 
         # interpolate to x of interest:
         qts: np.ndarray = np.zeros((n_states, n_points, 2), dtype=config.dtype_double)
@@ -812,7 +890,7 @@ class Streamlines2D(WakeFrame):
             state, point = np.where(upstream)
             first = wpoints[state, 0]
             results[state, point] = first + (
-                (x[state, point] / self.step)[:, None] * (wpoints[state, 1] - first)
+                (x[state, point] / xs[1])[:, None] * (wpoints[state, 1] - first)
             )
         heights = np.repeat(
             fdata[FV.TXYH][:, downwind_index, None, 2], n_points, axis=1

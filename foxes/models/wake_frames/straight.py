@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from foxes.core.algorithm import Algorithm
     from foxes.core.data import FData, MData, TData
+    from foxes.core.wake_frame import _WakeTargetBounds, _WakeTargetHits
 
 
 _TARGET_BLOCK_SIZE = 32
@@ -349,7 +350,7 @@ class Straight(StraightMeanWD):
 
     def get_farm_wake_targets(
         self, algo: Algorithm, mdata: MData, fdata: FData
-    ) -> dict[str, tuple[np.ndarray, np.ndarray | Callable[[int, slice], np.ndarray]]]:
+    ) -> dict[str, tuple[_WakeTargetBounds, _WakeTargetHits]]:
         """Bound each source's target slice by its first and last envelope hits.
 
         Parameters

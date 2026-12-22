@@ -145,6 +145,10 @@ ITERATIVE_FARM_PASS = "iterative_farm_pass"
 """ Chunk metadata marking a farm pass that evaluates both turbine directions.
 """
 
+LAYOUT_STATE_INDEX = "layout_state_index"
+""" Original state row of a state-dependent turbine layout.
+"""
+
 FARM_RESULTS = "farm_results"
 """Identifier for farm results dataset
 """

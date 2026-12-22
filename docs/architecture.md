@@ -456,7 +456,9 @@ order. A point task integrates from its own farm and ambient inputs regardless
 of other tasks or previous farm calculations. Projection finds the closest
 horizontal segment independently of the segment block size. Wake evaluation
 extends the first segment upstream for induction and keeps the configured
-axial cutoff inclusive, including at the final path knot.
+axial cutoff inclusive. The final knot sits at the cutoff even when the last
+integration step is shorter than the others. State-dependent turbine layouts
+carry original state row indices through model-data selection and chunking.
 Cache lookups across target chunks retain current-state label selection; only
 lookbacks to historical state chunks bypass that alignment.
 The `"default"` farm-field set includes thrust coefficients alongside standard
@@ -1133,15 +1135,17 @@ subprocess.
   dependencies raise an error. See
   [ADR-0058](adr/0058-straight-wake-frame.md).
 
-- `Streamlines2D` uses path-wide spatial queries and bounded projection blocks
+- `Streamlines2D` uses wake-width-scale path queries and bounded projection blocks
   to find wake dependencies at the same hub coordinates used for evaluation.
   For certified full-support wakes and supported threshold contours, sparse
   hits and trajectories stay in worker-local chunk metadata. The farm sweep
-  projects only hits, even when the accumulation slice contains misses.
+  skips gaps between disjoint receiver runs and projects only marked hits.
   Point tasks integrate their own trajectories and do not use farm hits.
   Without certified support, threshold envelopes must be disabled and
   `Iterative` evaluates both turbine directions without screening.
-  See [ADR-0060](adr/0060-streamline-task-lifetime.md).
+  Ambient-only runs use mean-direction ordering without testing wake support.
+  See [ADR-0060](adr/0060-streamline-task-lifetime.md) and
+  [ADR-0061](adr/0061-disjoint-wake-targets.md).
 
 - For finite wake length in farm and point calculations, the wake frame trims
   each candidate slice to its outermost eligible in-range targets. This avoids

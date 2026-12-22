@@ -73,7 +73,7 @@ class Sequential(Iterative):
         points
             The points of interest, shape: (n_states, n_points, 3)
         ambient
-            Flag for ambient calculation
+            Whether to evaluate only ambient farm and configured point results.
         calc_pars
             Parameters for model calculation.
             Key: model name str, value: parameter dict
@@ -233,6 +233,7 @@ class Sequential(Iterative):
                 tuple[Dataset, Dataset],
                 super().calc_farm(
                     outputs=FarmResultsOutput(variables=self.farm_vars),
+                    ambient=self.ambient,
                     finalize=False,
                     ret_dwnd_order=True,
                     **self.calc_pars,
@@ -266,6 +267,7 @@ class Sequential(Iterative):
                         fres,
                         points=self.points,
                         outputs=PointResultsOutput(),
+                        ambient=self.ambient,
                         finalize=False,
                     ),
                 )

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 import numpy as np
 from scipy.interpolate import interpn
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from foxes.utils import new_instance
 from foxes.config import config
@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
 
 _WAKE_DISTANCE_BLOCK_SIZE = 32_768
+_WakeTargetBounds: TypeAlias = np.ndarray | Callable[[int], Iterable[slice]]
+_WakeTargetHits: TypeAlias = np.ndarray | Callable[[int, slice], np.ndarray]
 
 
 def _wake_target_radii(points: np.ndarray, hubs: np.ndarray) -> np.ndarray:
@@ -134,11 +136,11 @@ class WakeFrame(Model):
 
     def get_farm_wake_targets(
         self, algo: Algorithm, mdata: MData, fdata: FData
-    ) -> dict[str, tuple[np.ndarray, np.ndarray | Callable[[int, slice], np.ndarray]]]:
+    ) -> dict[str, tuple[_WakeTargetBounds, _WakeTargetHits]]:
         """Provide optional target slices and wake hits for the farm sweep.
 
         A frame supplying slices must order every hit after its source in the
-        sweep and include it within the source's slice. Its wake coordinate
+        sweep and include it within the source's slices. Its wake coordinate
         calculation must exclude misses in ``FC.FARM_WAKE_HITS``.
 
         Parameters
@@ -158,7 +160,9 @@ class WakeFrame(Model):
             order returned by ``calc_order()``. Unlisted wake models use the
             solver's usual target selection. ``bounds`` has shape
             ``(n_turbines, 2)`` with an inclusive start and exclusive stop per
-            source; equal bounds indicate no targets. ``hits`` is a Boolean
+            source, or is a callable yielding increasing, nonoverlapping
+            contiguous slices for a source column. Equal bounds or an empty
+            iterable indicate no targets. ``hits`` is a Boolean
             array on ``(FC.STATE, FC.TURBINE, FC.TARGET_TURBINE)``, where
             ``FC.TURBINE`` indexes sources, or a callable taking a source
             column and a contiguous target slice and returning only that
@@ -168,8 +172,33 @@ class WakeFrame(Model):
         return {}
 
     @staticmethod
+    def farm_wake_target_slices(
+        bounds: _WakeTargetBounds, source: int
+    ) -> Iterator[slice]:
+        """Yield one source's contiguous target slices.
+
+        Parameters
+        ----------
+        bounds
+            Per-source bounds or slice function from ``get_farm_wake_targets()``.
+        source
+            Source turbine column in evaluation order.
+
+        Yields
+        ------
+        targets
+            Nonempty target column slices in evaluation order.
+        """
+        if callable(bounds):
+            yield from bounds(source)
+        else:
+            start, stop = bounds[source]
+            if start != stop:
+                yield slice(start, stop)
+
+    @staticmethod
     def farm_wake_target_mask(
-        hits: np.ndarray | Callable[[int, slice], np.ndarray],
+        hits: _WakeTargetHits,
         source: int,
         targets: slice,
     ) -> np.ndarray:
@@ -282,6 +311,32 @@ class WakeFrame(Model):
 
         """
         pass
+
+    def calc_ambient_order(
+        self, algo: Algorithm, mdata: MData, fdata: FData
+    ) -> np.ndarray:
+        """Order turbines for a farm calculation without wakes.
+
+        The ordinary order may enforce wake dependencies even when it is
+        derived from ambient inflow. This hook lets frames skip those checks
+        when the solver will not evaluate wakes. The default uses the same
+        ordering as a waked calculation.
+
+        Parameters
+        ----------
+        algo
+            The calculation algorithm.
+        mdata
+            The chunk's model data.
+        fdata
+            The chunk's farm data.
+
+        Returns
+        -------
+        order
+            Original turbine indices in evaluation order on ``(state, turbine)``.
+        """
+        return self.calc_order(algo, mdata, fdata)
 
     @abstractmethod
     def get_wake_coos(

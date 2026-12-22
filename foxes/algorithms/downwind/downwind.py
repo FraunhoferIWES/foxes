@@ -9,6 +9,7 @@ from xarray import Dataset
 import foxes.constants as FC
 import foxes.models as fm
 import foxes.variables as FV
+from foxes.config import config
 from foxes.core import (
     Algorithm,
     FarmController,
@@ -644,6 +645,13 @@ class Downwind(Algorithm):
         self.print(f"\nInitializing algorithm '{self.name}'")
         super().initialize(force=force)
 
+        # Select layout rows together with the other dimensioned state inputs.
+        if any(turbine.xy.ndim == 2 for turbine in self.farm.turbines):
+            self.loaded_data["data_vars"][FC.LAYOUT_STATE_INDEX] = (
+                (FC.STATE,),
+                np.arange(self.n_states, dtype=config.dtype_int),
+            )
+
     def _add_turbine_evaluation_models(
         self,
         mlist: FarmDataModelList,
@@ -703,7 +711,9 @@ class Downwind(Algorithm):
 
         # 0) establish geometry, wind direction and downwind order.
         mlist.models.append(self.get_model("InitFarmData")())
-        calc_pars.append(calc_parameters.get(mlist.models[-1].name, {}))
+        calc_pars.append(
+            {**calc_parameters.get(mlist.models[-1].name, {}), "ambient": ambient}
+        )
 
         # 1) run pre-rotor models against the initialized farm data.
         mlist.models.append(self.farm_controller)

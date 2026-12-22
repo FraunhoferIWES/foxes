@@ -1458,6 +1458,8 @@ This major version introduces the concept of `Engines` which handle the chunking
     in a `straight` calculation exceeds one state's candidate budget.
   - Project only sparse streamline hits in the farm sweep and keep trajectories
     in worker tasks rather than transferring them to the parent process.
+  - Screen long streamline wakes with short path blocks and skip gaps between
+    receiver runs during farm accumulation.
 - Documentation:
   - Require approval for explicit dependencies on derived classes and direct
     contributors to use the owning component's contract instead.
@@ -1474,6 +1476,10 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Make streamline point chunks independent of prior farm and point chunks.
     Reject controller-driven hub motion and nonfinite flow, detect crossing
     path segments, and retain wakes at the inclusive axial endpoint.
+  - Limit streamline geometry to the physical wake path and preserve inclusive
+    endpoints after many integration steps. Skip wake certification in
+    ambient-only streamline runs.
+  - Keep state-dependent turbine layouts aligned when selecting input states.
   - Fix mixed-diameter rotor averages for top-hat, axisymmetric and Gaussian
     partial wakes (analytical and lookup). They now use the receiving rotor
     diameter instead of the source diameter to average the wake.

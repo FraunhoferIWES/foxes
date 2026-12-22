@@ -292,9 +292,10 @@ contains many pre-defined wake frames, for example:
 * ``straight_mean_wd`` (default): Order turbines by the farm-mean wind direction. Each straight wake follows the wind direction at its source turbine. ``rotor_wd`` remains a model-book alias.
 * ``straight``: Straight wakes aligned with the ambient wind direction at each hub, with sparse envelope-based ordering and contiguous target slices.
 * ``streamlines_<step>``: Follow steady-state horizontal streamlines with an
-  integration step of ``step`` metres. Wake coordinates use the closest
-  segment of the sampled trajectory. Upstream induction follows the first
-  segment's tangent and is subject to the configured maximum wake length.
+  integration step of ``step`` metres. The final segment ends at the
+  configured wake limit, which is inclusive. Wake coordinates use the
+  closest segment of the sampled trajectory. Upstream induction follows
+  the first segment's tangent within the same axial limit.
   ``streamlines_<step>_c<chunksize>`` changes the number of segments
   projected per block, not the result. See the heterogeneous-flow example.
   Farm ordering uses a sparse wake dependency graph when the wake, rotor
@@ -306,7 +307,10 @@ contains many pre-defined wake frames, for example:
   outside the contour, including Gaussian tails. Point wakes are not clipped
   to the contour. The default mode requires compatible hub-based partial
   wakes (including Gaussian lookup), fixed hub geometry, and a finite wake
-  length. Unsupported configurations and cyclic dependencies raise errors.
+  length. Unsupported configurations and cyclic dependencies raise errors
+  in waked runs. Both modes order turbines from ambient inflow and hub
+  positions. Ambient-only runs use the mean-direction projection directly;
+  waked runs also enforce dependencies derived from wake envelopes.
   Use ``streamlines_<step>_unclipped`` or
   ``streamlines_<step>_c<chunksize>_unclipped`` (Python:
   ``Streamlines2D(step, use_threshold_envelopes=False)``) to disable threshold
@@ -314,9 +318,10 @@ contains many pre-defined wake frames, for example:
   ``Iterative``. It evaluates wakes on both sides of each source in
   turbine order, including upstream induction within the configured wake
   length. A one-pass solve raises instead of dropping wakes. Supply hub
-  positions before the solve; positions can vary by state, but turbine
-  controllers must not move hubs during the calculation. Nonfinite sampled
-  directions raise an error, as do intersecting path segments unless
+  positions before the solve; state selection preserves their alignment with
+  the input states, but turbine controllers must not move hubs during the
+  calculation. Nonfinite sampled directions raise an error, as do intersecting
+  path segments unless
   ``intersection_error=False``.
 * `dyn_wakes`, `dyn_wakes_<length>`: Dynamic flow following wakes for inhomogeneous wind data, optionally with maximal wake length `length`, e.g. `length=8km` or `length=4321m`, or other values with one of those two units. See the Dynamic Wakes 1 example.
 * `timelines`, `timelines_<dt>`: Dynamic flow following wakes for spatially homogeneous wind data, optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 2 example.
@@ -336,8 +341,12 @@ bounds and hit masks from the ``WakeFrame`` contract. Custom frames can provide 
 via ``output_farm_vars()`` and ``get_farm_wake_targets()``. A frame can return
 a dense state/source/receiver mask or supply a function that creates just one
 source's requested slice mask, as ``straight`` does with sparse hits.
+Slice bounds can also be supplied as disjoint contiguous runs for each source,
+as ``streamlines`` does to avoid processing gaps in the sweep.
 Use ``ordered_model_data_vars()`` for dimensioned model-data fields that
 ``calc_order()`` already placed in turbine evaluation order.
+Override ``calc_ambient_order()`` if ambient-only ordering should skip
+wake-dependent work.
 
 Use ``wake_frame="straight"`` in Downwind, Iterative or Sequential with
 downwind wind-deficit models that provide

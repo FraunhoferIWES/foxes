@@ -73,7 +73,8 @@ for the current implementation.
 | [0057](0057-wake-envelopes.md) | Accepted | Bind wake envelopes as temporary radius functions and let induction laws certify their bounds. |
 | [0058](0058-straight-wake-frame.md) | Accepted | Topologically order straight envelope hits and evaluate them using contiguous slices in the Downwind farm sweep. |
 | [0059](0059-streamline-dependency-ordering.md) | Accepted; uncertified ordering and trajectory lifetime superseded by [0060](0060-streamline-task-lifetime.md) | Use sparse, worker-local wake dependency graphs to order certified streamline configurations. |
-| [0060](0060-streamline-task-lifetime.md) | Accepted | Keep streamline trajectories task-local and require an all-pairs iterative solve when wake dependencies cannot be certified. |
+| [0060](0060-streamline-task-lifetime.md) | Accepted; single-slice streamline sweep superseded by [0061](0061-disjoint-wake-targets.md) | Keep streamline trajectories task-local and require an all-pairs iterative solve when wake dependencies cannot be certified. |
+| [0061](0061-disjoint-wake-targets.md) | Accepted | Evaluate disjoint receiver runs in the farm sweep and let frames choose ambient-only ordering without wake certification. |
 
 ## When To Add An ADR
 

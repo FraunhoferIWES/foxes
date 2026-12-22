@@ -238,9 +238,7 @@ class FarmWakesCalculation(FarmDataModel):
                         _contribute(wdeltas, oi, slice(oi + 1, None))
                 else:
                     bounds, hits = selection
-                    start, stop = bounds[oi]
-                    if start != stop:
-                        targets = slice(start, stop)
+                    for targets in frame.farm_wake_target_slices(bounds, oi):
                         mask = frame.farm_wake_target_mask(hits, oi, targets)
                         _contribute(wdeltas, oi, targets, mask)
 

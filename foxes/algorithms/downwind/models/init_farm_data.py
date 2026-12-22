@@ -47,28 +47,25 @@ class InitFarmData(FarmDataModel):
         return variables
 
     def calculate(
-        self, algo: Algorithm, mdata: MData, fdata: FData
+        self, algo: Algorithm, mdata: MData, fdata: FData, ambient: bool = False
     ) -> dict[str, np.ndarray]:
-        """
-        The main model calculation.
-
-        This function is executed on a single chunk of data,
-        all computations should be based on numpy arrays.
+        """Initialize hub geometry and order the farm chunk.
 
         Parameters
         ----------
         algo
-            The calculation algorithm
+            The calculation algorithm.
         mdata
-            The model data
+            Model data containing the original layout row indices when needed.
         fdata
-            The farm data
+            The farm data, updated in place.
+        ambient
+            Whether the calculation evaluates ambient conditions only.
 
         Returns
         -------
         results
-            The resulting data, keys: output variable str.
-            Values with shape (n_states, n_turbines)
+            Farm fields in evaluation order, keyed by output variable.
 
         """
 
@@ -101,14 +98,10 @@ class InitFarmData(FarmDataModel):
         assert turbine_types is not None
 
         for ti, t in enumerate(algo.farm.turbines):
-            if len(t.xy.shape) == 1:
+            if t.xy.ndim == 1:
                 fdata[FV.TXYH][:, ti, :2] = t.xy[None, :]
             else:
-                i0 = fdata.states_i0(counter=True)
-                assert i0 is not None
-                assert fdata.n_states is not None
-                s = np.s_[i0 : i0 + fdata.n_states]
-                fdata[FV.TXYH][:, ti, :2] = t.xy[s]
+                fdata[FV.TXYH][:, ti, :2] = t.xy[mdata[FC.LAYOUT_STATE_INDEX]]
 
             H = t.H
             if H is None:
@@ -144,7 +137,11 @@ class InitFarmData(FarmDataModel):
 
         # calculate downwind order:
         frame = algo.wake_frame
-        order = frame.calc_order(algo, mdata, fdata)
+        order = (
+            frame.calc_ambient_order(algo, mdata, fdata)
+            if ambient
+            else frame.calc_order(algo, mdata, fdata)
+        )
         ssel = np.broadcast_to(np.arange(n_states)[:, None], order.shape)
 
         # Reindex farm-order data without disturbing the frame's ordered fields.

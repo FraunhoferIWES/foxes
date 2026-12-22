@@ -13,7 +13,9 @@ from scipy.sparse.csgraph import connected_components
 from foxes.config import config
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Iterator
+
+    from foxes.core.wake_frame import _WakeTargetBounds, _WakeTargetHits
 
 
 def _topological_order(
@@ -110,11 +112,61 @@ def _source_mask(
     return mask
 
 
+def _source_runs(
+    receivers: np.ndarray, pointers: np.ndarray, source: int
+) -> Iterator[slice]:
+    """Yield the contiguous runs in a source's sorted union of receivers."""
+    targets = receivers[pointers[source] : pointers[source + 1]]
+    if targets.size:
+        start = targets[0]
+        for gap in np.flatnonzero(np.diff(targets) > 1):
+            yield slice(start, targets[gap] + 1)
+            start = targets[gap + 1]
+        yield slice(start, targets[-1] + 1)
+
+
+def _run_mask(
+    receivers: np.ndarray,
+    states: np.ndarray,
+    pointers: np.ndarray,
+    n_states: int,
+    source: int,
+    targets: slice,
+) -> np.ndarray:
+    """Materialize only the sparse edges in a requested receiver run."""
+    start, stop = targets.start, targets.stop
+    assert start is not None and stop is not None
+    row_start, row_stop = pointers[source : source + 2]
+    left, right = receivers[row_start:row_stop].searchsorted([start, stop])
+    edges = slice(row_start + left, row_start + right)
+    mask = np.zeros((n_states, stop - start), dtype=bool)
+    mask[states[edges], receivers[edges] - start] = True
+    return mask
+
+
 def sweep_targets(
-    hits: dict[str, csr_matrix], n_states: int
-) -> dict[str, tuple[np.ndarray, np.ndarray | Callable[[int, slice], np.ndarray]]]:
+    hits: dict[str, csr_matrix], n_states: int, *, disjoint: bool = False
+) -> dict[str, tuple[_WakeTargetBounds, _WakeTargetHits]]:
     """Provide chunk-local slice bounds and mask functions for ordered hits."""
-    return {
-        name: (_wake_bounds(graph, n_states), partial(_source_mask, graph, n_states))
-        for name, graph in hits.items()
-    }
+    if not disjoint or n_states == 0:
+        return {
+            name: (
+                _wake_bounds(graph, n_states),
+                partial(_source_mask, graph, n_states),
+            )
+            for name, graph in hits.items()
+        }
+
+    # Sort each source's edges by receiver so separated runs need no dense mask.
+    result: dict[str, tuple[_WakeTargetBounds, _WakeTargetHits]] = {}
+    for name, graph in hits.items():
+        edges = graph.tocoo(copy=False)
+        sources, states = np.divmod(edges.row, n_states)
+        order = np.lexsort((edges.col, sources))
+        receivers, states = edges.col[order], states[order]
+        pointers = graph.indptr[::n_states]
+        result[name] = (
+            partial(_source_runs, receivers, pointers),
+            partial(_run_mask, receivers, states, pointers, n_states),
+        )
+    return result

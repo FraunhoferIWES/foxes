@@ -341,13 +341,12 @@ class FarmWakesCalculation(FarmDataModel):
                 for wname in algo.wake_models:
                     selection = wake_targets.get(wname)
                     if selection is None:
-                        targets = slice(oi + 1, None) if downwind else slice(oi)
+                        _contribute(
+                            wname, oi, slice(oi + 1, None) if downwind else slice(oi)
+                        )
                     else:
                         bounds, _ = selection
-                        slice_start, slice_stop = bounds[oi]
-                        if slice_start == slice_stop:
-                            continue
-                        targets = slice(slice_start, slice_stop)
-                    _contribute(wname, oi, targets)
+                        for targets in frame.farm_wake_target_slices(bounds, oi):
+                            _contribute(wname, oi, targets)
 
         return {v: fdata[v] for v in self.output_farm_vars(algo)}
