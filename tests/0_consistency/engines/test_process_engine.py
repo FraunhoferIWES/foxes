@@ -5,8 +5,12 @@ from multiprocessing import shared_memory as mp_shared_memory
 from multiprocessing import resource_tracker
 from xarray import Dataset
 
+import foxes
+from foxes.config.conf import Config
 from foxes.core import Algorithm, MData, FData
 import foxes.constants as FC
+import foxes.variables as FV
+from foxes.engines.dask import DaskProcessRunner
 from foxes.engines.process import (
     ProcessEngine,
     ProcessEngineRunner,
@@ -679,3 +683,79 @@ def test_process_engine_pool_run_shares_memory_but_keeps_extra_data_local():
 
     with pytest.raises(FileNotFoundError):
         mp_shared_memory.SharedMemory(name=shm_name)
+
+
+@pytest.mark.parametrize("runner_class", [ProcessEngineRunner, DaskProcessRunner])
+def test_reused_runner_adopts_the_zone_of_the_next_calculation(
+    monkeypatch, runner_class
+):
+    worker_config = Config()
+    monkeypatch.setattr("foxes.engines.process.config", worker_config)
+    monkeypatch.setattr("foxes.engines.dask.config", worker_config)
+
+    class _ZoneNumberModel:
+        def calculate(self, algo, mdata, *data, **cpars):
+            return {"zone": np.array([worker_config.utm_zone[0]])}
+
+    # One worker handles two chunks of one farm, then a farm in the next zone.
+    zone_numbers = []
+    for utm_zone in ((32, "U"), (32, "U"), (33, "U")):
+        results, _ = runner_class().run(
+            _DummyAlgo(),
+            _ZoneNumberModel(),
+            _new_empty_chunk_mdata(),
+            FData.from_sizes(1, 1),
+            None,
+            output=_ReturnOutput(),
+            shared=None,
+            chunk_store={},
+            chunk_key=(0, 0),
+            out_dims=("u",),
+            utm_zone=utm_zone,
+        )
+        zone_numbers.append(int(results["zone"][0]))
+
+    assert zone_numbers == [32, 32, 33]
+    assert worker_config.utm_zone == (33, "U")
+
+
+@pytest.fixture
+def cleared_utm_zone():
+    """Clear the global zone for a test and restore it afterwards."""
+    config = foxes.config
+    previous_zone = config.utm_zone if config.utm_zone_set else None
+    config.reset_utm_zone()
+    yield
+    config.reset_utm_zone()
+    if previous_zone is not None:
+        config.set_utm_zone(*previous_zone)
+
+
+def _calculate_farm_power(longitude):
+    """Calculate two turbines on the 52N parallel in their native zone."""
+    foxes.config.reset_utm_zone()
+    farm = foxes.WindFarm(input_is_lonlat=True, utm_zone="from_farm")
+    for offset in (0.0, 0.01):
+        turbine = foxes.Turbine(
+            np.array([longitude + offset, 52.0]), turbine_models=["NREL5MW"]
+        )
+        farm.add_turbine(turbine, verbosity=0)
+    states = foxes.input.states.SingleStateStates(ws=9.0, wd=270.0, ti=0.06, rho=1.225)
+    algo = foxes.algorithms.Downwind(
+        farm, states, wake_models=["Bastankhah2014_linear_k004"], verbosity=0
+    )
+
+    return farm.utm_zone, algo.calc_farm()[FV.P].to_numpy()
+
+
+def test_sequential_farms_in_different_zones_reuse_process_engine(cleared_utm_zone):
+    with foxes.Engine.new("process", n_procs=2, verbosity=0):
+        west_zone, _ = _calculate_farm_power(9.0)
+        east_zone, east_power = _calculate_farm_power(14.5)
+
+    # A new engine has no zone from an earlier farm.
+    with foxes.Engine.new("process", n_procs=2, verbosity=0):
+        _, expected_power = _calculate_farm_power(14.5)
+
+    assert (west_zone, east_zone) == ("32U", "33U")
+    np.testing.assert_array_equal(east_power, expected_power)

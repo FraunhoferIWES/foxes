@@ -208,7 +208,8 @@ class ProcessEngineRunner(EngineRunner):
         out_dims
             Scientific model's output dimensions.
         utm_zone
-            UTM zone number and latitude band to set in the worker.
+            UTM zone number and latitude band to set in the worker. It replaces
+            a different zone kept from an earlier calculation of this worker.
         cpars
             Parameters forwarded to the scientific model's ``calculate`` method.
 
@@ -223,6 +224,9 @@ class ProcessEngineRunner(EngineRunner):
         """
 
         if utm_zone is not None:  # needed in some cases for mpi engine TODO investigate
+            # A reused worker may still hold the zone of an earlier calculation.
+            if config.utm_zone_set and config.utm_zone != utm_zone:
+                config.reset_utm_zone()
             config.set_utm_zone(*utm_zone)
         algo.reset_chunk_store(chunk_store.copy())
 
