@@ -23,17 +23,18 @@ Axial-induction models own their thrust-to-induction bounds. A model can
 certify a bound on a range from zero to a supplied thrust limit, or return
 `None` without changing how it evaluates induction in wake calculations.
 
-Radius definitions match the study's top-hat, Gaussian, and upstream
-axial-deficit criteria. The Gaussian cutoff is configurable, with the
-study's four-sigma contour as the default. Bastankhah 2016 bounds all possible
-near/far transitions at zero yaw misalignment (`YAWM = 0`) by combining the
-potential-core bound with growth from the transition shoulder. TurbOPark IX
+Radius definitions use the support boundary for top-hat models, a configurable
+Gaussian contour (four standard deviations by default), and a configurable
+relative axial-deficit threshold for upstream models (`deficit_fraction=0.001`
+by default). Bastankhah 2016 bounds all possible near/far transitions at zero yaw
+misalignment (`YAWM = 0`) by combining the potential-core bound with growth from
+the transition shoulder. TurbOPark IX
 bounds the TI integral by the supplied centreline TI cap, including farm-coupled
 configurations. These bounds can be wider than curves for a fixed TI profile
 or isolated wake.
 
-Each model's radius calculation requires distances and rotor diameters and
-uses the same default bounds as the public factory: `ti_max=0.5`, `k_max=0.3`,
+The public `get_envelope()` takes rotor diameters from the farm chunk.
+Its default input bounds are `ct_max=1.0`, `ti_max=0.5`, `k_max=0.3`,
 and `amb_ti_min=0.001`. Callers must override these defaults if they do not
 bound the actual inputs. When the supplied bounds do not imply a finite width,
 the function returns infinity on the modeled side. The envelope API itself

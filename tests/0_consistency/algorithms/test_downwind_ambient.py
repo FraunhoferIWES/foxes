@@ -320,6 +320,38 @@ def test_point_cutoff_limits_upstream_and_downstream_induction(wake):
     np.testing.assert_array_equal(waked[1:3], ambient[1:3])
 
 
+@pytest.mark.parametrize("wake", ["RHB", "VortexSheet"])
+def test_streamlines_induction_uses_wake_length_not_integration_step(wake):
+    farm = foxes.WindFarm()
+    farm.add_turbine(
+        foxes.Turbine([1000.0, 0.0], H=90.0, D=126.0, turbine_models=["NREL5MW"]),
+        verbosity=0,
+    )
+    points = np.array([[700.0, 0.0, 90.0], [399.0, 0.0, 90.0], [400.0, 0.0, 90.0]])
+    samples = []
+    with foxes.Engine.new("numpy", verbosity=0):
+        for frame in ("straight_mean_wd", "streamlines_100_c1", "streamlines_1000"):
+            states = foxes.input.states.SingleStateStates(
+                ws=8.0, wd=270.0, ti=0.08, rho=1.225
+            )
+            algo = foxes.algorithms.Iterative(
+                farm,
+                states,
+                wake_models=[wake],
+                wake_frame=frame,
+                max_wake_length_km=0.6,
+                verbosity=0,
+            )
+            samples.append(algo.calc_points(algo.calc_farm(), points))
+
+    reference, *streamlines = samples
+    expected = reference[FV.WS].values[0]
+    assert expected[1] == 8.0
+    assert np.all(expected[[0, 2]] < 8.0)
+    for result in streamlines:
+        np.testing.assert_allclose(result[FV.WS].values[0], expected)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_downwind_wakes_use_combined_source_conditions(reverse, monkeypatch):
     # The cutoff isolates the A-to-B and B-to-C wakes.

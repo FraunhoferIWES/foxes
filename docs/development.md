@@ -3,17 +3,15 @@
 ## Purpose
 
 This guide collects repeatable repository workflows for human contributors and
-coding agents. [AGENTS.md](../AGENTS.md) remains the policy source;
+coding agents. [AGENTS.md](../AGENTS.md) is the entry point for repository policy;
 [architecture](architecture.md) explains runtime ownership and contracts; and
 [naming conventions](naming-conventions.md) defines FOXES vocabulary, types,
 dimensions, and identifiers. [Docstring conventions](docstrings.md) define the
 public Python documentation contract.
 
 Prefer a focused check that can disprove the current change before running a
-broad suite. When code files change, finish with the full test suite. Every
-development change finishes with an explicit coding-style review of changed
-code, repository-wide pre-commit, current docstrings and FOXES documentation,
-and an entry in the current-version final changelog section.
+broad suite. See [development closure](#development-closure) for the required
+validation, review, documentation and changelog.
 
 When fixing a bug, ask whether the same cause can affect sibling models or
 implementations, including future ones. Fix it at the shared owner when
@@ -38,7 +36,8 @@ does not.
 FOXES supports Python 3.10 through 3.14. Keep production syntax compatible with
 3.10 even when developing on a newer interpreter.
 
-Use `uv` for local Python workflows:
+`pyproject.toml` owns supported runtimes, dependencies, extras, and tool
+configuration. Use `uv` for local Python workflows:
 
 ```console
 uv sync --extra dev --extra test --extra mpi --extra shp --upgrade
@@ -426,9 +425,10 @@ These rules elaborate the [engineering rules](../AGENTS.md#engineering-rules):
 - Keep each module focused on one concern. Keep functions under 40 lines and
 	files under 700 lines where practical; justify exceptions in the completion
 	report.
-- Handle errors explicitly. Do not use empty catch blocks or swallow
-	exceptions. Follow FOXES library diagnostics rather than configuring global
-	application logging.
+- Validate external input at its boundary. Never hardcode secrets or evaluate
+	untrusted input. Keep transport security enabled.
+- Raise contextual library exceptions. Do not use empty catch blocks, swallow
+	exceptions, or configure global application logging.
 - Write clear, polished NumPy-style public documentation following
 	[docstring conventions](docstrings.md).
 - Record intentional compromises as

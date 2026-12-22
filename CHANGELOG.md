@@ -1426,6 +1426,10 @@ This major version introduces the concept of `Engines` which handle the chunking
 
 ## v1.10.5
 
+- Fix `Streamlines2D` wake coordinates on bent paths by projecting onto
+  the closest segment, independently of step chunking. Use the first
+  segment's upstream tangent so induction follows the configured wake
+  length rather than the integration step.
 - Rename the default wake frame to `straight_mean_wd` without changing its
   ordering or wake geometry. Keep `rotor_wd` as a model-book alias.
 - Add a chunk-local `WakeModel.get_envelope()` radius function to all built-in
@@ -1451,5 +1455,7 @@ This major version introduces the concept of `Engines` which handle the chunking
   in default farm results.
 - Require approval for explicit dependencies on derived classes and direct
   contributors to use the owning component's contract instead.
+- Streamline contributor instructions and restore missing architecture
+  decision records with updated links and supersession notes.
 
 **Full Changelog**: [https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5](https://github.com/FraunhoferIWES/foxes/compare/v1.10.4...v1.10.5)

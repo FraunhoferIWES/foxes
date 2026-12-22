@@ -19,8 +19,10 @@ change in an [ADR](adr/README.md).
 
 When sources disagree, use this order:
 
-1. `AGENTS.md` and any applicable scoped repository instructions
-2. Accepted ADRs in `docs/adr/`, for decisions within those policies
+1. [Repository instructions](../AGENTS.md), their linked policies, and any
+   applicable scoped instructions
+2. Accepted, unsuperseded decisions in the [ADR index](adr/README.md), within
+   those policies
 3. This architecture document and `docs/naming-conventions.md`
 4. Public contracts and configuration in `foxes/` and `pyproject.toml`
 5. Tests that exercise the contract
@@ -146,6 +148,8 @@ The package root exposes a deliberately small convenience API, including
 `WindFarm`, `Turbine`, `Engine`, `ModelBook`, configuration, static data, and the
 main subpackages. Subpackage `__init__.py` files own curated exports. Internal
 helpers do not become public merely because another module imports them.
+Use one base class in `foxes` and composition for shared behavior, not multiple
+inheritance.
 
 ## Runtime Contracts
 
@@ -446,12 +450,13 @@ all convergence fields in downwind order and restores farm order only for final
 outputs. Requested output models are initialized and executed only in its final
 evaluation pass; a separate internal collector serves the convergence loop.
 Streamline geometry is cached in canonical source-coordinate order and selected
-back into each caller's turbine order. Forward-streamline ordering extends
-end-segment projections to rank turbines outside the sampled path; individual
-wake evaluation retains its bounded geometry. Both Downwind and Iterative
-therefore preserve source identities across farm calculations and independent
-point evaluation. Cache lookups across target chunks retain current-state label
-selection; only lookbacks to historical state chunks bypass that alignment.
+back into each caller's turbine order. Projection finds the closest horizontal
+segment independently of the segment block size. Ordering extends both end
+segments; wake evaluation extends only the first segment upstream for induction
+and lets wake models apply the axial cutoff. Both Downwind and Iterative preserve
+source identities across farm calculations and independent point evaluation.
+Cache lookups across target chunks retain current-state label selection; only
+lookbacks to historical state chunks bypass that alignment.
 The `"default"` farm-field set includes thrust coefficients alongside standard
 layout, wind and power diagnostics, retaining standard point-calculation inputs.
 Point callers needing additional model-specific wake inputs select an explicit
@@ -1289,6 +1294,16 @@ subprocess.
 	WindIO disables it to retain source support for requested flow grids; explicit
 	selections and interpolation policy remain unchanged. See
 	[ADR-0044](adr/0044-explicit-farm-cropping.md).
+### Design Policy
+
+Before the first UI change in an area without a recorded decision, ask the
+user to choose between corporate design (follow the corporate style and
+accessibility requirements) and free design (follow the project conventions
+with a separate review before external publication). Corporate design is the
+default until otherwise recorded. Record the choice here and in an ADR. When
+switching to free design, remove the superseded guidance and record which local
+conventions to retain.
+
 - FOXES scientific plots, animations, notebooks (including the rotor grid
 	examples) and other visual assets use free design under
 	[ADR-0030](adr/0030-free-design.md). Sphinx documentation

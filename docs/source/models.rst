@@ -291,7 +291,12 @@ contains many pre-defined wake frames, for example:
 
 * ``straight_mean_wd`` (default): Order turbines by the farm-mean wind direction. Each straight wake follows the wind direction at its source turbine. ``rotor_wd`` remains a model-book alias.
 * ``straight``: Straight wakes aligned with the ambient wind direction at each hub, with envelope-based ordering and target slicing in ``Downwind`` farm calculations.
-* `streamlines_<step>`: Streamline (or streaklines) following steady-state wakes, for a virtual time step of `step` seconds. See the heterogeneous-flow example.
+* ``streamlines_<step>``: Follow steady-state horizontal streamlines with an
+  integration step of ``step`` metres. Wake coordinates use the closest
+  segment of the sampled trajectory. Upstream induction follows the first
+  segment's tangent and is subject to the configured maximum wake length.
+  ``streamlines_<step>_c<chunksize>`` changes the number of segments
+  projected per block, not the result. See the heterogeneous-flow example.
 * `dyn_wakes`, `dyn_wakes_<length>`: Dynamic flow following wakes for inhomogeneous wind data, optionally with maximal wake length `length`, e.g. `length=8km` or `length=4321m`, or other values with one of those two units. See the Dynamic Wakes 1 example.
 * `timelines`, `timelines_<dt>`: Dynamic flow following wakes for spatially homogeneous wind data, optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 2 example.
 * `seq_dyn_wakes`, `seq_dyn_wakes_<dt>`: Sequential state evaluation (caution: slow, no state chunking), optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 3 example.

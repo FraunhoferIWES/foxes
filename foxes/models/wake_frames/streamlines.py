@@ -42,9 +42,9 @@ class Streamlines2D(WakeFrame):
         Parameters
         ----------
         step
-            The streamline step size in m
+            Positive, finite streamline step size in metres.
         chunksize_steps
-            The number of steps per chunk for streamline
+            Maximum number of streamline segments projected per block.
         cl_ipars
             Interpolation parameters for centre line
             point interpolation
@@ -53,8 +53,19 @@ class Streamlines2D(WakeFrame):
             self-intersections
         kwargs
             Additional parameters for the base class
+
+        Raises
+        ------
+        ValueError
+            If the step size or segment block size is invalid.
         """
         super().__init__(**kwargs)
+        if not np.isfinite(step) or step <= 0:
+            raise ValueError(
+                f"{self.name}: Streamline step must be positive and finite"
+            )
+        if not isinstance(chunksize_steps, (int, np.integer)) or chunksize_steps < 1:
+            raise ValueError(f"{self.name}: chunksize_steps must be a positive integer")
         self.step = step
         self.chunksize_steps = chunksize_steps
         self.cl_ipars = {} if cl_ipars is None else cl_ipars
@@ -153,8 +164,11 @@ class Streamlines2D(WakeFrame):
             n_states = mdata.n_states
             n_turbines = algo.n_turbines
             max_wake_length_km = algo.max_wake_length_km
-            assert max_wake_length_km is not None, "Missing max_wake_length_km"
-            n_steps = np.ceil((max_wake_length_km * 1000) / self.step).astype(int) + 1
+            if not np.isfinite(max_wake_length_km) or max_wake_length_km < 0:
+                raise ValueError(
+                    f"{self.name}: Wake length must be finite and nonnegative"
+                )
+            n_steps = max(1, int(np.ceil(max_wake_length_km * 1e3 / self.step))) + 1
             states_ovars = algo.states.output_point_vars(algo)
             assert FV.WD in states_ovars and FV.WS in states_ovars, (
                 f"Wake frame '{self.name}': Require '{FV.WD}' and '{FV.WS}' in states output, found {states_ovars}"
@@ -263,16 +277,27 @@ class Streamlines2D(WakeFrame):
         Returns
         -------
         wake_coos
-            The wake frame coordinates of the evaluation
-            points, shape: (n_states, n_targets, n_tpoints, 3)
-            if downwind_index is not None, else shape:
-            (n_states, n_turbines * n_targets, n_tpoints, 3)
+            Axial, signed crosswind and vertical coordinates in metres,
+            on ``(FC.STATE, FC.TARGET, FC.TPOINT, 3)``. For all sources, the
+            second axis groups the target columns by source turbine.
+
+        Raises
+        ------
+        KeyError
+            If no maximum wake length is configured.
+        ValueError
+            If the wake length is not finite and nonnegative or a sampled
+            segment has zero length.
 
         Notes
         -----
-        With ``downwind_index=None``, end-segment projections are unbounded
-        for turbine ordering. Individual-source wake evaluation uses only
-        the sampled forward streamline.
+        Project onto the closest point of the piecewise-linear path in the
+        horizontal plane, breaking ties in favour of earlier segments.
+        The first segment extends upstream so induction is not limited by
+        the integration step. The final segment also extends downstream for
+        ordering; a single-source projection onto that extension returns
+        NaN for the axial and crosswind coordinates. Single-source
+        coordinates pass through the configured wake deflection.
 
         """
         # prepare:
@@ -288,7 +313,7 @@ class Streamlines2D(WakeFrame):
 
         # compute streamlines if not already done:
         wpoints = self._get_streamlines(algo, mdata, fdata, downwind_index)
-        n_steps = wpoints.shape[2]
+        n_segments = wpoints.shape[2] - 1
 
         # compute coordinates:
         coos = np.full(
@@ -300,69 +325,57 @@ class Streamlines2D(WakeFrame):
             else fdata[FV.TXYH][:, downwind_index, None]
         )
         coos[:, :, :, 2] = points[:, None, :, 2] - heights[:, :, None, 2]
-        steps_0 = 0
-        while steps_0 < n_steps:
-            # extract steps chunk:
-            steps_1 = min(steps_0 + self.chunksize_steps, n_steps)
-            if n_steps - steps_1 < 2:
-                steps_1 = n_steps
-            steps_s = slice(steps_0, steps_1)
-            wpts = wpoints[:, :, steps_s, :2]
+        best_dist2 = np.full(coos.shape[:-1], np.inf, dtype=coos.dtype)
+        for start in range(0, n_segments, self.chunksize_steps):
+            # Each block owns complete segments, including its ending knot.
+            stop = min(start + self.chunksize_steps, n_segments)
+            knots = wpoints[:, :, start : stop + 1]
+            vec = np.diff(knots, axis=2)
+            length = np.linalg.norm(vec, axis=-1)[:, :, None, :]
+            if np.any(length == 0):
+                raise ValueError(
+                    f"{self.name}: Streamline contains a zero-length segment"
+                )
+            nx, ny = np.moveaxis(vec[:, :, None, :, :] / length[..., None], -1, 0)
+            dx = points[:, None, :, None, 0] - knots[:, :, None, :-1, 0]
+            dy = points[:, None, :, None, 1] - knots[:, :, None, :-1, 1]
+            along = dx * nx + dy * ny
+            cross = dy * nx - dx * ny
+            del dx, dy
 
-            # prepare point deltas,
-            # with dims: (states, trbns, points, steps, xy)
-            pdel = points[:, None, :, None, :2] - wpts[:, :, None, :, :2]
-            nx = np.zeros_like(wpts)
-            nx[:, :, 1:, :] = (wpts[:, :, 1:, :] - wpts[:, :, :-1, :]) / self.step
-            nx[:, :, 0, :] = nx[:, :, 1, :]
-            del wpts
+            # Allow the end rays to compete with the finite segments.
+            if n_segments == 1:
+                offset = along.copy()
+            else:
+                offset = np.clip(along, 0.0, length)
+                if start == 0:
+                    offset[..., 0] = np.minimum(along[..., 0], length[..., 0])
+                if stop == n_segments:
+                    offset[..., -1] = np.maximum(along[..., -1], 0.0)
+            along -= offset
+            np.square(along, out=along)
+            along += cross**2
+            np.copyto(along, np.inf, where=~np.isfinite(along))
 
-            # select x values near streamline points:
-            x = (
-                pdel[..., 0] * nx[:, :, None, :, 0]
-                + pdel[..., 1] * nx[:, :, None, :, 1]
-            )
-            """
-            y = -pdel[..., 0] * nx[:, :, None, :, 1] + pdel[..., 1] * nx[:, :, None, :, 0]
-            cy = coos[:, :, :, None, 1]
-            sel = ((x >= -self.step) & (x <= self.step)) & (np.isnan(cy) | (np.abs(y) < np.abs(cy)))
-            if np.any(sel):
-                w = np.where(sel)
-                if downwind_index == 4 and 74 in w[3]:
-                    u = list(w[3]).index(74)
-                    ww = [int(ww[u]) for ww in w]
-                coos[w[0], w[1], w[2], 0] = x[sel] + self.step * np.arange(steps_0, steps_1)[w[3]]
-                coos[w[0], w[1], w[2], 1] = y[sel]
-                del w
-            del pdel, nx, x, y, cy, sel
-            """
-
-            selx = (x > -self.step) & (x < self.step)
-            if downwind_index is None:
-                # Ordering also needs projections outside the sampled path.
-                if steps_0 == 0:
-                    selx[..., 0] |= x[..., 0] <= -self.step
-                if steps_1 == n_steps:
-                    selx[..., -1] |= x[..., -1] >= self.step
-            if np.any(selx):
-                pdel = pdel[selx]
-                w = np.where(selx)
-                nx = nx[w[0], w[1], w[3], :]
-
-                # set coordinates if y is closer to streamline:
-                y = -pdel[:, 0] * nx[:, 1] + pdel[:, 1] * nx[:, 0]
-                cy = coos[w[0], w[1], w[2], 1]
-                sely = np.isnan(cy) | (np.abs(y) < np.abs(cy))
-                if np.any(sely):
-                    w = (w[0][sely], w[1][sely], w[2][sely], w[3][sely])
-                    coos[w[0], w[1], w[2], 0] = (
-                        x[selx][sely] + self.step * np.arange(steps_0, steps_1)[w[3]]
-                    )
-                    coos[w[0], w[1], w[2], 1] = y[sely]
-                del w, y, cy, sely
-            del pdel, x, selx, nx
-
-            steps_0 = steps_1
+            # Argmin picks the first tie; a later block only replaces a closer hit.
+            nearest = along.argmin(axis=-1, keepdims=True)
+            dist2 = np.take_along_axis(along, nearest, axis=-1)[..., 0]
+            closer = dist2 < best_dist2
+            if np.any(closer):
+                distance = np.take_along_axis(offset, nearest, axis=-1)[..., 0]
+                segment = nearest[..., 0]
+                scale = np.take_along_axis(length, nearest, axis=-1)[..., 0]
+                axial = (start + segment + distance / scale) * self.step
+                side = np.take_along_axis(cross, nearest, axis=-1)[..., 0]
+                lateral = np.copysign(np.sqrt(dist2), side)
+                if downwind_index is not None and stop == n_segments:
+                    beyond = (segment == stop - start - 1) & (distance > scale)
+                    axial[beyond] = np.nan
+                    lateral[beyond] = np.nan
+                np.copyto(coos[..., 0], axial, where=closer)
+                np.copyto(coos[..., 1], lateral, where=closer)
+                np.copyto(best_dist2, dist2, where=closer)
+            del along, cross, offset
 
         if downwind_index is None:
             coos = coos.reshape(n_states, algo.n_turbines * n_targets, n_tpoints, 3)
@@ -406,6 +419,11 @@ class Streamlines2D(WakeFrame):
         points
             The centreline points, shape: (n_states, n_points, 3)
 
+        Notes
+        -----
+        Negative axial distances follow the first-segment tangent upstream.
+        Distances beyond the downstream end return the last sampled point.
+
         """
         # get streamline points:
         n_states, n_points = x.shape
@@ -416,7 +434,7 @@ class Streamlines2D(WakeFrame):
         # interpolate to x of interest:
         qts: np.ndarray = np.zeros((n_states, n_points, 2), dtype=config.dtype_double)
         qts[:, :, 0] = np.arange(n_states)[:, None]
-        qts[:, :, 1] = np.minimum(x, xs[-1])
+        qts[:, :, 1] = np.clip(x, 0.0, xs[-1])
         qts_flat = qts.reshape(n_states * n_points, 2)
         ipars = dict(bounds_error=False, fill_value=0.0)
         ipars.update(self.cl_ipars)
@@ -424,6 +442,13 @@ class Streamlines2D(WakeFrame):
 
         # add hub heights to results:
         results = results.reshape(n_states, n_points, 2)
+        upstream = x < 0
+        if np.any(upstream):
+            state, point = np.where(upstream)
+            first = wpoints[state, 0]
+            results[state, point] = first + (
+                (x[state, point] / self.step)[:, None] * (wpoints[state, 1] - first)
+            )
         heights = np.repeat(
             fdata[FV.TXYH][:, downwind_index, None, 2], n_points, axis=1
         )

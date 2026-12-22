@@ -2,6 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-12-14
+- Supersedes: Ordered batch execution for eager scientific chunks, as
+  distinguished from ordered collection in
+  [ADR-0011](0011-engine-output-execution-and-progress.md).
 
 ## Context
 
