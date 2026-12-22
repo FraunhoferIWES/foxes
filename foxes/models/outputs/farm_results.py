@@ -31,6 +31,7 @@ from ._units import _normalize_farm_power
 if TYPE_CHECKING:
     from foxes.core import Algorithm
     from foxes.core.data import FData, MData, TData
+    from foxes.core.model import LoadedData
 
 
 _FARM_COORDINATES = frozenset(
@@ -77,6 +78,7 @@ class FarmResultsOutput(Output):
         add_cluster_names: bool = True,
         aggregate_turbines: Literal["wind_farm", "cluster", "all"] | None = None,
         aggregate_states: bool = False,
+        include_wake_frame_vars: bool = False,
         **kwargs: Any,
     ) -> None:
         """
@@ -110,6 +112,9 @@ class FarmResultsOutput(Output):
             before grouping turbines. Workers return sufficient statistics,
             not full state histories. Zero-weight samples do not propagate NaNs.
             Dataset attribute ``n_states`` records the selected input count.
+        include_wake_frame_vars
+            Retain the active wake frame's declared farm fields alongside the
+            configured selection.
         kwargs
             Additional parameters for :class:`foxes.core.Output`.
         """
@@ -132,6 +137,46 @@ class FarmResultsOutput(Output):
         self.add_turbine_names = add_turbine_names
         self.add_farm_names = add_farm_names
         self.add_cluster_names = add_cluster_names
+        self.include_wake_frame_vars = include_wake_frame_vars
+        self._wake_frame_vars: list[str] = []
+
+    def initialize(
+        self,
+        algo: Algorithm,
+        loaded_data: LoadedData | None = None,
+        force: bool = False,
+        verbosity: int = 0,
+    ) -> LoadedData:
+        """Resolve the active wake frame's requested farm fields.
+
+        Parameters
+        ----------
+        algo
+            The calculation algorithm.
+        loaded_data
+            Model data loaded by earlier initializers.
+        force
+            Reload model data if already initialized.
+        verbosity
+            The output initialization verbosity.
+
+        Returns
+        -------
+        loaded_data
+            Model data after output initialization.
+        """
+        self._wake_frame_vars = (
+            algo.wake_frame.output_farm_vars(algo)
+            if self.include_wake_frame_vars
+            else []
+        )
+        return super().initialize(algo, loaded_data, force, verbosity)
+
+    def _selected_farm_vars(self) -> list[str] | None:
+        variables = super().fdata_variables
+        if variables is not None and self._wake_frame_vars:
+            return list(dict.fromkeys([*variables, *self._wake_frame_vars]))
+        return variables
 
     @property
     def fdata_variables(self) -> list[str] | None:
@@ -146,9 +191,9 @@ class FarmResultsOutput(Output):
             before initialization.
         """
         if not self.aggregate_turbines and not self.aggregate_states:
-            return super().fdata_variables
+            return self._selected_farm_vars()
         return _requirements(
-            super().fdata_variables,
+            self._selected_farm_vars(),
             self.aggregate_turbines,
             self.aggregate_states,
             self.ambient_vars,
@@ -238,7 +283,7 @@ class FarmResultsOutput(Output):
         }
         data_vars: dict[str, tuple[tuple[str, ...], np.ndarray]] = {}
         if variables is None:
-            selection = super().fdata_variables
+            selection = self._selected_farm_vars()
             variables = _requirements(
                 list(fdata) if selection is None else selection,
                 self.aggregate_turbines,
@@ -336,7 +381,7 @@ class FarmResultsOutput(Output):
             payload = _spatial(payload, FC.TURBINE, groups, dimension, labels)
             payload["attrs"]["aggregate_turbines"] = self.aggregate_turbines
         variables = _requirements(
-            super().fdata_variables, None, False, self.ambient_vars, self.waked_vars
+            self._selected_farm_vars(), None, False, self.ambient_vars, self.waked_vars
         )
         return _finish(payload, variables, self.aggregate_states)
 
@@ -370,7 +415,7 @@ class FarmResultsOutput(Output):
 
     def _select_result_fields(self, payload: _Results) -> _Results:
         """Return this output's selected fields without mutating shared payloads."""
-        configured = super().fdata_variables
+        configured = self._selected_farm_vars()
         variables = _requirements(
             list(payload["data_vars"]) if configured is None else configured,
             None,
@@ -536,7 +581,7 @@ class FarmResultsOutput(Output):
         )
         key = self._results_key
         selected_variables = _requirements(
-            super().fdata_variables,
+            self._selected_farm_vars(),
             None,
             False,
             self.ambient_vars,

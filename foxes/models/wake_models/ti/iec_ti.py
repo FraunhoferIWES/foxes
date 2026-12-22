@@ -20,6 +20,11 @@ class IECTIWake(TopHatWakeModel):
     """
     The TI wake model from IEC-64100-1-2005-8 (2005):
 
+    Attributes
+    ----------
+    envelope_x_min : float
+        Exclusive minimum station for envelope hits, ``1e-8`` metres.
+
     Raises
     ------
     KeyError
@@ -38,6 +43,18 @@ class IECTIWake(TopHatWakeModel):
     and the Frandsen wake TI model, from IEC-64100 (2019):
     https://backend.orbit.dtu.dk/ws/files/3750291/2009_31.pdf
     """
+
+    envelope_x_min = 1e-8
+
+    @property
+    def has_linear_support_envelope(self) -> bool:
+        """Certify the IEC radius when growth has a finite nonnegative bound."""
+        growth = (
+            self._k
+            if self.wake_k is None
+            else self.wake_k._envelope_growth(ti_max=np.inf, k_max=np.inf)
+        )
+        return bool(np.isfinite(growth) and growth >= 0)
 
     def __init__(
         self,

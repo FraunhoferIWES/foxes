@@ -20,6 +20,13 @@ class Bastankhah2014(GaussianWakeModel):
     """
     The Bastankhah 2014 wake model
 
+    Attributes
+    ----------
+    envelope_is_nondecreasing : bool
+        The bounded Gaussian contour grows or stays constant downstream.
+    envelope_x_min : float
+        Exclusive minimum station for envelope hits, ``1e-8`` metres.
+
     Notes
     -----
     Reference:
@@ -27,6 +34,9 @@ class Bastankhah2014(GaussianWakeModel):
     Majid Bastankhah, Fernando Porté-Agel
     https://doi.org/10.1016/j.renene.2014.01.002
     """
+
+    envelope_is_nondecreasing = True
+    envelope_x_min = 1e-8
 
     def __init__(
         self,
@@ -230,6 +240,8 @@ class Bastankhah2014(GaussianWakeModel):
 
         # select targets:
         st_sel = (x > 1e-8) & (ct > 1e-8)
+        if algo.has_max_wake_length:
+            st_sel &= x <= algo.max_wake_length_km * 1e3
         if np.any(st_sel):
             # apply selection:
             x = x[st_sel]

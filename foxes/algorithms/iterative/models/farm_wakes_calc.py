@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
 
 from foxes.core import FarmDataModel, TData
-from foxes.core.wake_frame import _targets_within_wake_length, _wake_target_radii
+from foxes.core.wake_frame import _wake_target_radii
 import foxes.constants as FC
 import foxes.variables as FV
 
@@ -97,14 +97,21 @@ class FarmWakesCalculation(FarmDataModel):
 
         """
 
+        frame = algo.wake_frame
         if self.reorder_mdata:
             order = fdata[FV.ORDER]
             ssel = np.broadcast_to(np.arange(order.shape[0])[:, None], order.shape)
+            ordered_vars = frame.ordered_model_data_vars(algo)
             for variable in mdata.keys():
-                if tuple(mdata.dims[variable][:2]) == (FC.STATE, FC.TURBINE) and np.any(
-                    mdata[variable] != mdata[variable][0, 0, None, None]
+                if (
+                    variable not in ordered_vars
+                    and mdata.dims[variable][:2] == (FC.STATE, FC.TURBINE)
+                    and np.any(mdata[variable] != mdata[variable][0, 0, None, None])
                 ):
                     mdata[variable][:] = mdata[variable][ssel, order]
+
+        wake_targets = frame.get_farm_wake_targets(algo, mdata, fdata)
+        max_length = algo.max_wake_length_km * 1e3 if algo.has_max_wake_length else None
 
         # collect ambient rotor results and weights:
         rotor = algo.rotor_model
@@ -128,51 +135,62 @@ class FarmWakesCalculation(FarmDataModel):
                 pwake2tdata[pwake.name] = pwake.get_initial_tdata(
                     algo, mdata, fdata, amb_res, rwghts, wmodels
                 )
-                points = pwake2tdata[pwake.name][FC.TARGETS]
-                if algo.has_max_wake_length and points.shape[2] > 1:
-                    target_radii[pwake.name] = _wake_target_radii(
-                        points, fdata[FV.TXYH]
-                    )
+            points = pwake2tdata[pwake.name][FC.TARGETS]
+            if (
+                max_length is not None
+                and wname not in wake_targets
+                and pwake.name not in target_radii
+                and points.shape[2] > 1
+            ):
+                target_radii[pwake.name] = _wake_target_radii(points, fdata[FV.TXYH])
 
         def _contribute(
-            wdeltas: dict[str, np.ndarray], oi: int, target_slice: slice
+            wdeltas: dict[str, np.ndarray],
+            oi: int,
+            target_slice: slice,
+            hits: np.ndarray | None = None,
         ) -> None:
             """Accumulate one source's contribution for the current wake model."""
 
-            tsel = None
-            if algo.has_max_wake_length:
+            if max_length is not None:
                 hubs = fdata[FV.TXYH]
-                tsel = _targets_within_wake_length(
-                    tdatap[FC.TARGETS][:, target_slice],
-                    hubs[:, oi],
-                    algo.max_wake_length_km * 1e3,
-                    (hubs[:, target_slice], radii[target_slice])
-                    if radii is not None
-                    else None,
+                limited_slice = frame.limit_wake_slice(
+                    target_slice,
+                    tdatap[FC.TARGETS],
+                    max_length,
+                    algo,
+                    fdata,
+                    oi,
+                    wname,
+                    (hubs, radii) if radii is not None else None,
+                    hits,
                 )
-                if not tsel.any():
+                if limited_slice is None:
                     return
-                if tsel.all():
-                    tsel = None
+                if hits is not None:
+                    start = target_slice.start or 0
+                    hits = hits[
+                        :, limited_slice.start - start : limited_slice.stop - start
+                    ]
+                target_slice = limited_slice
+            if hits is not None and not hits.any():
+                return
 
-            # Use views unless only some targets are within range.
+            # Use views of the same target slice for evaluation and accumulation.
             s = np.s_[:, target_slice]
             tdata = cast(TData, tdatap.get_slice([FC.STATE, FC.TARGET], s))
-            wdelta0 = {v: d[s] for v, d in wdeltas.items()}
-            wdelta = wdelta0
-            if tsel is not None:
-                tdata = tdata.get_targets_subset(tsel)
-                wdelta = {v: d[:, tsel, ...] for v, d in wdelta0.items()}
+            if hits is not None:
+                tdata.add(
+                    FC.FARM_WAKE_HITS,
+                    np.broadcast_to(hits[..., None], tdata[FC.TARGETS].shape[:3]),
+                    (FC.STATE, FC.TARGET, FC.TPOINT),
+                )
+            wdelta = {v: d[s] for v, d in wdeltas.items()}
 
             # compute contributions:
             gmodel.contribute_to_farm_wakes(
                 algo, mdata, fdata, tdata, oi, wdelta, wmodel, pwake
             )
-
-            # Copy updates from a partial selection back into the original buffer.
-            if tsel is not None:
-                for v in wdelta0.keys():
-                    wdelta0[v][:, tsel, ...] = wdelta[v]
 
         def _refresh_rotor(oi: int) -> None:
             """Refresh the ambient rotor while preserving combined wake effects."""
@@ -211,12 +229,20 @@ class FarmWakesCalculation(FarmDataModel):
             tdatap = pwake2tdata[pwake.name]
             radii = target_radii.get(pwake.name)
             wdeltas = pwake.new_wake_deltas(algo, mdata, fdata, tdatap, wmodel)
+            selection = wake_targets.get(wname)
             for oi in range(n_turbines):
-                if oi > 0:
-                    _contribute(wdeltas, oi, slice(oi))
-
-                if oi < n_turbines - 1:
-                    _contribute(wdeltas, oi, slice(oi + 1, None))
+                if selection is None:
+                    if oi > 0:
+                        _contribute(wdeltas, oi, slice(oi))
+                    if oi < n_turbines - 1:
+                        _contribute(wdeltas, oi, slice(oi + 1, None))
+                else:
+                    bounds, hits = selection
+                    start, stop = bounds[oi]
+                    if start != stop:
+                        targets = slice(start, stop)
+                        mask = frame.farm_wake_target_mask(hits, oi, targets)
+                        _contribute(wdeltas, oi, targets, mask)
 
             for oi in range(n_turbines):
                 wres = gmodel.finalize_farm_wakes(

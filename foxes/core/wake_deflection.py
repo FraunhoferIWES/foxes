@@ -16,7 +16,17 @@ if TYPE_CHECKING:
 class WakeDeflection(Model):
     """
     Abstract base class for wake deflection models.
+
+    Attributes
+    ----------
+    preserves_wake_support : bool
+        Whether the deflection preserves spatial wake bounds in unmodified
+        wake-frame coordinates. Full-support bounds, threshold contours and
+        finite axial limits used for screening must remain valid.
+        Defaults to ``False``.
     """
+
+    preserves_wake_support = False
 
     @property
     def has_uv(self) -> bool:

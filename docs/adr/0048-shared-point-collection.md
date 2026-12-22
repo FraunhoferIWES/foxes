@@ -2,10 +2,16 @@
 
 - Status: Accepted
 - Date: 2026-12-01
-- Supersedes: Writer buffering in [ADR-0010](0010-chunk-based-farm-outputs.md);
-  point-collection ownership in
-  [ADR-0046](0046-single-file-farm-writer-and-slice-ownership.md) and private
-  point-writer buffers in [ADR-0026](0026-analogous-point-result-outputs.md);
+- Supersedes: The `update_results()` hook and writer buffering in
+  [ADR-0010](0010-chunk-based-farm-outputs.md); the
+  `get_initial_output_results()` hook name in
+  [ADR-0040](0040-explicit-output-data-lifecycle.md); private farm and point
+  buffers and fixed final keys in [ADR-0035](0035-fixed-collector-keys.md);
+  point-collection ownership and private single-file farm collection in
+  [ADR-0046](0046-single-file-farm-writer-and-slice-ownership.md);
+  private point-writer buffers in [ADR-0026](0026-analogous-point-result-outputs.md);
+  the interval-only writer selector grammar in
+  [ADR-0028](0028-aggregation-presets-and-provenance.md);
   initialization-owned output grids in
   [ADR-0012](0012-chunk-animation-output.md) and
   [ADR-0017](0017-constructor-defined-output-contract.md).
@@ -17,6 +23,13 @@ consumed the same `TData`. Farm outputs already share selected fields under fixe
 aggregation-specific keys and filter their final results independently.
 
 ## Decision
+
+Farm and point collectors and their compatible writers share scientific
+payloads by aggregation-specific keys. `result_name_map` can rename finalized
+datasets, without changing intermediate keys or restoring `result_name`.
+Duplicate final keys still raise an error. Parent initialization uses
+`get_initial_collected_results()` and ordered collection uses `collect_results()`;
+the explicit ownership and stash rules in ADR-0040 are unchanged.
 
 `PointResultsOutput` owns the analogous point contract. Point writers,
 `PointCalculator` and `SliceData` inherit its collection path. Point roses
@@ -69,6 +82,8 @@ removes the keys it handles. The output list releases those keys after all
 children have seen the batch, including consumers in nested output lists. No
 tile arrays are copied.
 Single-file writers retain the selected result until `finalize_results()`.
+Farm and point model-book selectors use the plain `_write` suffix for these
+single-file writers, with no count, chunk or period component.
 
 ## Compatibility And Migration
 

@@ -165,7 +165,7 @@ def main(argv=None) -> None:
                 wake_models=["Bastankhah2014_linear_k004"],
                 rotor_model=rotor_model,
                 partial_wakes={"Bastankhah2014_linear_k004": partial_wakes},
-                wake_frame="rotor_wd",
+                wake_frame="straight_mean_wd",
                 mbook=mbook,
                 verbosity=max(args.verbosity - 1, 0),
             )
@@ -238,7 +238,7 @@ def main(argv=None) -> None:
                     wake_models=["Bastankhah2014_linear_k004"],
                     rotor_model=rotor_model,
                     partial_wakes=partial_wakes,
-                    wake_frame="rotor_wd",
+                    wake_frame="straight_mean_wd",
                     mbook=mbook,
                     verbosity=max(args.verbosity - 1, 0),
                 )

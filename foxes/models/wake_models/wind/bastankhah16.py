@@ -200,6 +200,8 @@ class Bastankhah2016Model(Model):
 
         # select targets:
         st_sel = (x > 1e-8) & (ct > 1e-8)
+        if algo.has_max_wake_length:
+            st_sel &= x <= algo.max_wake_length_km * 1e3
         if np.any(st_sel):
             # get ws:
             ws = super().get_data(
@@ -404,6 +406,15 @@ class Bastankhah2016(DistSlicedWakeModel):
     """
     The Bastankhah 2016 wake model
 
+    Attributes
+    ----------
+    envelope_is_nondecreasing : bool
+        The near- and far-wake radius bound cannot decrease downstream.
+    envelope_requires_zero_yawm : bool
+        The radius bound assumes zero yaw misalignment.
+    envelope_x_min : float
+        Exclusive minimum station for envelope hits, ``1e-8`` metres.
+
     Notes
     -----
     Reference:
@@ -411,6 +422,10 @@ class Bastankhah2016(DistSlicedWakeModel):
     Majid Bastankhah, Fernando Porté-Agel
     https://doi.org/10.1017/jfm.2016.595
     """
+
+    envelope_is_nondecreasing = True
+    envelope_requires_zero_yawm = True
+    envelope_x_min = 1e-8
 
     def __init__(
         self,

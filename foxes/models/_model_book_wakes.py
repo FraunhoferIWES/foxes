@@ -222,26 +222,32 @@ def _populate_wake_frames(book: ModelBook) -> None:
     """
     book.wake_frames = FDict(
         _name="wake_frames",
-        rotor_wd=fm.wake_frames.RotorWD(),
-        rotor_wd_farmo=fm.wake_frames.FarmOrder(),
+        straight_mean_wd=fm.wake_frames.StraightMeanWD(),
+        rotor_wd=fm.wake_frames.StraightMeanWD(),
+        straight_mean_wd_farmo=fm.wake_frames.FarmOrder(),
+        straight=fm.wake_frames.Straight(),
     )
-    book.wake_frames.add_factory(
-        fm.wake_frames.Streamlines2D,
-        "streamlines_<step>",
-        step=lambda x: float(x),
-        hints={"step": "(Step size in m)"},
-    )
-    book.wake_frames.add_factory(
-        fm.wake_frames.Streamlines2D,
-        "streamlines_<step>_c<chunksize>",
-        step=lambda x: float(x),
-        chunksize=lambda x: int(x),
-        var2arg={"chunksize": "chunksize_steps"},
-        hints={
-            "step": "(Step size in m)",
-            "chunksize": "(Chunk size in steps)",
-        },
-    )
+    for suffix in ("", "_unclipped"):
+        kwargs = {"use_threshold_envelopes": False} if suffix else {}
+        book.wake_frames.add_factory(
+            fm.wake_frames.Streamlines2D,
+            f"streamlines_<step>{suffix}",
+            step=float,
+            kwargs=kwargs,
+            hints={"step": "(Step size in m)"},
+        )
+        book.wake_frames.add_factory(
+            fm.wake_frames.Streamlines2D,
+            f"streamlines_<step>_c<chunksize>{suffix}",
+            step=float,
+            chunksize=int,
+            var2arg={"chunksize": "chunksize_steps"},
+            kwargs=kwargs,
+            hints={
+                "step": "(Step size in m)",
+                "chunksize": "(Chunk size in steps)",
+            },
+        )
 
     book.wake_frames["timelines"] = fm.wake_frames.Timelines()
     book.wake_frames["dyn_wakes"] = fm.wake_frames.DynamicWakes()

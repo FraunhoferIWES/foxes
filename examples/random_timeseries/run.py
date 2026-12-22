@@ -41,7 +41,9 @@ def main(argv=None):
         default=["Bastankhah2014_linear_k004"],
         nargs="+",
     )
-    parser.add_argument("-f", "--frame", help="The wake frame", default="rotor_wd")
+    parser.add_argument(
+        "-f", "--frame", help="The wake frame", default="straight_mean_wd"
+    )
     parser.add_argument(
         "-m", "--tmodels", help="The turbine models", default=[], nargs="+"
     )

@@ -64,7 +64,9 @@ def main(argv=None):
         default=["Bastankhah2014"],
         nargs="+",
     )
-    parser.add_argument("-f", "--frame", help="The wake frame", default="rotor_wd")
+    parser.add_argument(
+        "-f", "--frame", help="The wake frame", default="straight_mean_wd"
+    )
     parser.add_argument(
         "-F",
         "--compare-full-timeseries",

@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 
@@ -130,45 +131,35 @@ def test_waked_points_require_farm_results(ambient_algorithm):
 def test_wake_cutoff_keeps_any_point_in_any_state_across_blocks():
     points = np.full((3, 20_000, 2, 3), 10_000.0)
     source = np.array([[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [-300.0, 0.0, 0.0]])
-    points[0, 2, 0] = [3.0, 0.0, 4.0]
+    direction = np.array([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    points[0, 2, 0] = [-5.0, 80.0, 40.0]
     points[0, 3, 0] = [np.nextafter(5.0, np.inf), 0.0, 0.0]
-    points[1, 4, 0] = [300.0, 0.0, np.nan]
-    points[2, -2, 1] = [-300.0, 3.0, 4.0]
+    points[1, 4, 0] = [np.nan, 0.0, 0.0]
+    points[2, -2, 1] = [-300.0, 5.0, 40.0]
 
-    selected = _targets_within_wake_length(points, source, 5.0)
+    selected = _targets_within_wake_length(points, source, direction, 5.0)
 
-    np.testing.assert_array_equal(np.flatnonzero(selected), [2, 19_998])
+    np.testing.assert_array_equal(np.flatnonzero(selected), [2, 4, 19_998])
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_hub_prefilter_preserves_exact_rotor_cutoff(dtype):
+def test_hub_prefilter_keeps_all_potentially_reachable_rotors(dtype):
     source = np.zeros((2, 3), dtype=dtype)
-    hubs = np.zeros((2, 6, 3), dtype=dtype)
+    direction = np.array([[1.0, 0.0], [1.0, 0.0]])
+    hubs = np.zeros((2, 6, 3), dtype=np.float32)
     hubs[..., 0] = [2, 10, 5, 6, 9, 2]
-    points = np.broadcast_to(hubs[:, :, None], (2, 6, 2, 3)).copy()
-    # Cover clear hits/misses, both directions across the hub cutoff, and NaNs.
+    points = np.broadcast_to(hubs[:, :, None], (2, 6, 2, 3)).astype(dtype)
     points[:, 2, :, 0] = np.nextafter(dtype(5), dtype(6))
     points[1, 3, 1, 0] = 5
     points[1, 4, 1, 0] = 4
+    points[:, 4, :, 2] = 40
     points[:, 5] = np.nan
     radii = _wake_target_radii(points, hubs)
 
-    selected = _targets_within_wake_length(points, source, 5.0, (hubs, radii))
-
-    np.testing.assert_array_equal(selected, [True, False, False, True, True, False])
-
-
-def test_hub_prefilter_preserves_cutoff_with_higher_precision_points():
-    hubs = np.array([[[1, 1, 0]]], dtype=np.float32)
-    points = np.repeat(hubs[:, :, None].astype(np.float64), 2, axis=2)
-    source = np.zeros((1, 3), dtype=np.float32)
-    # Float32 hub distance rounds below the cutoff; float64 points are outside.
-    limit = (float(np.sqrt(np.float32(2))) + np.sqrt(2.0)) / 2
-    bounds = (hubs, _wake_target_radii(points, hubs))
-
-    np.testing.assert_array_equal(
-        _targets_within_wake_length(points, source, limit, bounds), [False]
+    selected = _targets_within_wake_length(
+        hubs[:, :, None].astype(dtype), source, direction, 5.0, radii
     )
+    np.testing.assert_array_equal(selected, [True, False, True, True, True, True])
 
 
 @pytest.mark.parametrize(
@@ -206,10 +197,25 @@ def test_finite_wake_cutoff_preserves_results_and_reuses_full_target_views(
         farm_results = algo.calc_farm(outputs="farm_results_all")
         # Both points are in range of the second turbine; one is exactly on the limit.
         near = algo.calc_points(farm_results, np.array([[550, 0, 90], [1100, 0, 90]]))
-        # A partial subset must scatter the exact same deficits into the original order.
+        # The slice keeps the gaps, but only axial distance gates their wake.
         mixed = algo.calc_points(
             farm_results,
-            np.array([[1100.1, 0, 90], [550, 0, 90], [5000, 0, 90], [1100, 0, 90]]),
+            np.array(
+                [
+                    [1100.1, 0, 90],
+                    [550, 0, 90],
+                    [5000, 0, 90],
+                    [1099, 80, 90],
+                    [1100, 0, 90],
+                ]
+            ),
+        )
+        off_axis = algo.calc_points(farm_results, np.array([[1099, 80, 90]]))
+        generated = algo.calc_outputs(
+            farm_results=farm_results,
+            outputs=foxes.models.outputs.PointCalculator(
+                np.array([[550, 0, 90], [5000, 0, 90], [1100, 0, 90]])
+            ),
         )
 
     assert 2 in full_subsets
@@ -218,10 +224,127 @@ def test_finite_wake_cutoff_preserves_results_and_reuses_full_target_views(
         [[False, True, False]],
     )
     assert np.all(near[FV.WS].values < near[FV.AMB_WS].values)
-    np.testing.assert_array_equal(mixed[FV.WS].values[:, [1, 3]], near[FV.WS].values)
+    np.testing.assert_array_equal(mixed[FV.WS].values[:, [1, 4]], near[FV.WS].values)
     np.testing.assert_array_equal(
         mixed[FV.WS].values[:, [0, 2]], mixed[FV.AMB_WS].values[:, [0, 2]]
     )
+    assert mixed[FV.WS].values[0, 3] < mixed[FV.AMB_WS].values[0, 3]
+    np.testing.assert_array_equal(
+        off_axis[FV.WS].values[:, 0], mixed[FV.WS].values[:, 3]
+    )
+    np.testing.assert_array_equal(
+        generated[FV.WS].values, mixed[FV.WS].values[:, [1, 2, 4]]
+    )
+
+
+@pytest.mark.parametrize(
+    "wakes, partial, variable",
+    [
+        (["Jensen_linear_k007"], "top_hat", FV.REWS),
+        (["Jensen_linear_k007"], "axiwake4", FV.REWS),
+        (["Bastankhah2014_linear_k005"], "gaussian_lookup", FV.REWS),
+        (["Bastankhah2016_vector_k005"], "rotor_points", FV.REWS),
+        (["TurbOPark_linear_k004"], "rotor_points", FV.REWS),
+        (["TurbOParkIX_linear_k004_dx10", "IECTI2019_max"], "rotor_points", FV.REWS),
+        (["IECTI2019_max"], "rotor_points", FV.TI),
+    ],
+)
+def test_farm_wake_cutoff_applies_per_state_in_shared_slice(wakes, partial, variable):
+    farm = foxes.WindFarm()
+    for x in (0.0, 500.0, 1300.0):
+        farm.add_turbine(
+            foxes.Turbine([x, 0.0], H=90.0, D=126.0, turbine_models=["NREL5MW"]),
+            verbosity=0,
+        )
+    wind = pd.DataFrame({FV.WS: 8.0, FV.WD: [270.0, 90.0], FV.TI: 0.08, FV.RHO: 1.225})
+    states = foxes.input.states.StatesTable(wind, output_vars=list(wind))
+    algo = foxes.algorithms.Downwind(
+        farm,
+        states,
+        wake_models=wakes,
+        partial_wakes=partial,
+        rotor_model="centre",
+        max_wake_length_km=0.6,
+        verbosity=0,
+    )
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        result = algo.calc_farm()
+
+    # The middle turbine is 500 m from its upwind source in one state and
+    # 800 m in the other, but occupies the same target column in both.
+    ambient = result[FV.var2amb[variable]].values[:, 1]
+    waked = result[variable].values[:, 1]
+    assert waked[0] != ambient[0]
+    assert waked[1] == ambient[1]
+
+
+@pytest.mark.parametrize("wake", ["Rathmann", "SelfSimilar", "VortexSheet", "RHB"])
+def test_point_cutoff_limits_upstream_and_downstream_induction(wake):
+    farm = foxes.WindFarm()
+    farm.add_turbine(
+        foxes.Turbine([0.0, 0.0], H=90.0, D=126.0, turbine_models=["NREL5MW"]),
+        verbosity=0,
+    )
+    points = np.array([[-600, 0, 90], [-900, 0, 90], [900, 90, 90], [300, 90, 90]])
+    cases = []
+    with foxes.Engine.new("single", verbosity=0):
+        for length in (None, 0.6):
+            states = foxes.input.states.SingleStateStates(
+                ws=8.0, wd=270.0, ti=0.08, rho=1.225
+            )
+            algo = foxes.algorithms.Iterative(
+                farm,
+                states,
+                wake_models=[wake],
+                max_wake_length_km=length,
+                verbosity=0,
+            )
+            cases.append(algo.calc_points(algo.calc_farm(), points))
+
+    unlimited, limited = cases
+    ambient = limited[FV.AMB_WS].values[0]
+    nominal = unlimited[FV.WS].values[0]
+    waked = limited[FV.WS].values[0]
+    assert nominal[0] < ambient[0]
+    assert np.all(nominal[1:3] != ambient[1:3])
+    np.testing.assert_array_equal(waked[[0, 3]], nominal[[0, 3]])
+    np.testing.assert_array_equal(waked[1:3], ambient[1:3])
+
+
+@pytest.mark.parametrize("wake", ["RHB", "VortexSheet"])
+def test_streamlines_induction_uses_wake_length_not_integration_step(wake):
+    farm = foxes.WindFarm()
+    farm.add_turbine(
+        foxes.Turbine([1000.0, 0.0], H=90.0, D=126.0, turbine_models=["NREL5MW"]),
+        verbosity=0,
+    )
+    points = np.array([[700.0, 0.0, 90.0], [399.0, 0.0, 90.0], [400.0, 0.0, 90.0]])
+    samples = []
+    with foxes.Engine.new("numpy", verbosity=0):
+        for frame in (
+            "straight_mean_wd",
+            "streamlines_100_c1_unclipped",
+            "streamlines_1000_unclipped",
+        ):
+            states = foxes.input.states.SingleStateStates(
+                ws=8.0, wd=270.0, ti=0.08, rho=1.225
+            )
+            algo = foxes.algorithms.Iterative(
+                farm,
+                states,
+                wake_models=[wake],
+                wake_frame=frame,
+                max_wake_length_km=0.6,
+                verbosity=0,
+            )
+            samples.append(algo.calc_points(algo.calc_farm(), points))
+
+    reference, *streamlines = samples
+    expected = reference[FV.WS].values[0]
+    assert expected[1] == 8.0
+    assert np.all(expected[[0, 2]] < 8.0)
+    for result in streamlines:
+        np.testing.assert_allclose(result[FV.WS].values[0], expected)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -247,16 +370,12 @@ def test_downwind_wakes_use_combined_source_conditions(reverse, monkeypatch):
         verbosity=0,
     )
 
-    # A needs a target subset; B can use its existing slice to reach C.
-    get_subset = TData.get_targets_subset
-
-    def partial_only(self, selection):
-        np.testing.assert_array_equal(selection, [True, False])
-        return get_subset(self, selection)
+    def reject_subset(*args, **kwargs):
+        pytest.fail("Downwind farm contributions must use slices")
 
     with foxes.Engine.new("single", verbosity=0):
         with monkeypatch.context() as patch:
-            patch.setattr(TData, "get_targets_subset", partial_only)
+            patch.setattr(TData, "get_targets_subset", reject_subset)
             farm_results = algo.calc_farm(outputs="farm_results_all")
 
         # Point evaluation uses the final CT, TI and REWS of B to wake C.

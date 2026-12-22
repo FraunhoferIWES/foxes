@@ -19,8 +19,10 @@ change in an [ADR](adr/README.md).
 
 When sources disagree, use this order:
 
-1. `AGENTS.md` and any applicable scoped repository instructions
-2. Accepted ADRs in `docs/adr/`, for decisions within those policies
+1. [Repository instructions](../AGENTS.md), their linked policies, and any
+   applicable scoped instructions
+2. Accepted, unsuperseded decisions in the [ADR index](adr/README.md), within
+   those policies
 3. This architecture document and `docs/naming-conventions.md`
 4. Public contracts and configuration in `foxes/` and `pyproject.toml`
 5. Tests that exercise the contract
@@ -146,6 +148,8 @@ The package root exposes a deliberately small convenience API, including
 `WindFarm`, `Turbine`, `Engine`, `ModelBook`, configuration, static data, and the
 main subpackages. Subpackage `__init__.py` files own curated exports. Internal
 helpers do not become public merely because another module imports them.
+Use one base class in `foxes` and composition for shared behavior, not multiple
+inheritance.
 
 ## Runtime Contracts
 
@@ -165,6 +169,9 @@ it as `FC`. `foxes.variables` is the source of physical field names; import it
 as `FV`. Avoid local string copies of established constants.
 
 - Farm data starts with dimensions `(FC.STATE, FC.TURBINE)`.
+- Farm wake-hit masks use `(FC.STATE, FC.TURBINE, FC.TARGET_TURBINE)`,
+  with sources on the second axis. Wake frames declare already ordered
+  model data so farm initialization does not reindex it.
 - Target variables start with `(FC.STATE, FC.TARGET, FC.TPOINT)`.
 - Target coordinates use
 	`(FC.STATE, FC.TARGET, FC.TPOINT, FC.XYH)`.
@@ -444,12 +451,13 @@ all convergence fields in downwind order and restores farm order only for final
 outputs. Requested output models are initialized and executed only in its final
 evaluation pass; a separate internal collector serves the convergence loop.
 Streamline geometry is cached in canonical source-coordinate order and selected
-back into each caller's turbine order. Forward-streamline ordering extends
-end-segment projections to rank turbines outside the sampled path; individual
-wake evaluation retains its bounded geometry. Both Downwind and Iterative
-therefore preserve source identities across farm calculations and independent
-point evaluation. Cache lookups across target chunks retain current-state label
-selection; only lookbacks to historical state chunks bypass that alignment.
+back into each caller's turbine order. Projection finds the closest horizontal
+segment independently of the segment block size. Ordering extends both end
+segments; wake evaluation extends only the first segment upstream for induction
+and lets wake models apply the axial cutoff. Both Downwind and Iterative preserve
+source identities across farm calculations and independent point evaluation.
+Cache lookups across target chunks retain current-state label selection; only
+lookbacks to historical state chunks bypass that alignment.
 The `"default"` farm-field set includes thrust coefficients alongside standard
 layout, wind and power diagnostics, retaining standard point-calculation inputs.
 Point callers needing additional model-specific wake inputs select an explicit
@@ -1029,6 +1037,30 @@ results only through explicit output APIs or command-line tools.
 
 ## Performance And Parallelism
 
+### HPC Design Scenarios
+
+A target FOXES workload is **10–30 years of 10-minute time series**, or
+approximately 0.53–1.58 million spatially heterogeneous ambient states,
+for **1,000–10,000 turbines**, distributed across an HPC cluster with the
+MPI engine. A state can contain different flow conditions at each turbine and
+along each wake. Uniform-state laptop cases are not a proxy for this workload.
+
+Design for bounded peak memory per rank, bounded data transfer and effective
+state-chunk parallelism. Keep sparse wake dependencies local to the worker;
+do not allocate dense all-state or all-turbine-pair-by-path arrays for a sparse
+case. Distinguish chunk-local working arrays from data accumulated across the
+run, including trajectories and final outputs. Validate small cases locally;
+measure representative cases on the cluster before making throughput or
+scale claims.
+
+`straight` uses a finite axial limit to reject impossible dependencies before
+the sweep. Where the radius is also bounded, a spatial query reduces the pair
+scan. Workers retain sparse hits in chunk metadata and materialize Boolean
+masks only for each source's contiguous target slice. Neither the hit graph
+nor the mask function is exchanged between ranks.
+
+### Calculation Guidelines
+
 Vectorization over states, turbines, targets, and target points is a primary
 architectural property. Prefer array operations that preserve the data contract
 over Python loops on those axes. At the same time, do not materialize a full
@@ -1087,8 +1119,34 @@ subprocess.
   do not provide an envelope raise `NotImplementedError` when one is requested.
   The callable takes signed wake-frame distance, preserves state and source
   identity, and is never cached or transferred between workers. Threshold
-  contours are not exact support and do not change ordering or contributions.
+  contours are not exact support; applying one is a wake-frame decision.
   See [ADR-0057](adr/0057-wake-envelopes.md).
+
+- The default `straight_mean_wd` frame uses mean-direction ordering and
+  source-local wake directions. The opt-in `straight` frame builds a
+  dependency graph per state for downwind deficit wakes in Downwind, Iterative
+  and Sequential. The `WakeFrame` contract exposes retained hub
+  inflow variables and optional chunk-local slice bounds and hit masks.
+  Downwind applies the supplied bounds without depending on the concrete
+  frame. Frames without bounds retain the usual target selection. Cyclic
+  dependencies raise an error. See
+  [ADR-0058](adr/0058-straight-wake-frame.md).
+
+- `Streamlines2D` uses path-wide spatial queries and bounded projection blocks
+  to find wake dependencies at the same hub coordinates used for evaluation.
+  For certified full-support wakes and supported threshold contours, sparse
+  hits stay in worker-local chunk metadata and bound the farm sweep. They
+  are not serialized or used for point wakes. The projection fallback is
+  available only with threshold envelopes disabled. It does not guarantee
+  dependencies or avoid all-pair work, but does not allocate a dense pair
+  matrix. See [ADR-0059](adr/0059-streamline-dependency-ordering.md).
+
+- For finite wake length in farm and point calculations, the wake frame trims
+  each candidate slice to its outermost eligible in-range targets. This avoids
+  gathering targets and scattering wake deltas, but does not remove interior
+  out-of-range columns. Wake models exclude contributions beyond the axial
+  limit in their existing selections. Point-derived outputs use the point
+  calculation path.
 
 - The farm `"default"` variable set covers standard diagnostics and scientific
   point inputs, including `FV.CT`; the separate `"calc"` set is removed.
@@ -1223,10 +1281,12 @@ subprocess.
 	evaluation and shared output-model rendering, not replayed final farm results.
 	See [ADR-0014](adr/0014-sequential-animation-outputs.md).
 - [AGENTS.md](../AGENTS.md) keeps critical contributor guardrails and routes
-	detailed requirements to their owning guides. Code style is detailed in
-	[development](development.md#code-quality), lifecycle and parallelization in
-	this document, vocabulary in [naming conventions](naming-conventions.md),
-	and public Python documentation in [docstrings](docstrings.md).
+	detailed requirements to their owning guides. The development guide owns
+	[code quality](development.md#code-quality) and the
+	[dependency approval rule](development.md#dependency-boundaries). This
+	document owns runtime responsibilities, lifecycle and parallelization.
+	The [naming guide](naming-conventions.md) owns vocabulary, and the
+	[docstring guide](docstrings.md) owns public Python documentation conventions.
 - Power-mask boosts use a smooth near-rated transition and bounded
 	low-induction thrust while preserving requested power. See
 	[ADR-0007](adr/0007-smooth-power-mask-boosts.md).
@@ -1268,6 +1328,16 @@ subprocess.
 	WindIO disables it to retain source support for requested flow grids; explicit
 	selections and interpolation policy remain unchanged. See
 	[ADR-0044](adr/0044-explicit-farm-cropping.md).
+### Design Policy
+
+Before the first UI change in an area without a recorded decision, ask the
+user to choose between corporate design (follow the corporate style and
+accessibility requirements) and free design (follow the project conventions
+with a separate review before external publication). Corporate design is the
+default until otherwise recorded. Record the choice here and in an ADR. When
+switching to free design, remove the superseded guidance and record which local
+conventions to retain.
+
 - FOXES scientific plots, animations, notebooks (including the rotor grid
 	examples) and other visual assets use free design under
 	[ADR-0030](adr/0030-free-design.md). Sphinx documentation

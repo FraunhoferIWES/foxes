@@ -322,6 +322,7 @@ mere spelling conveniences.
 |---|---|---|
 | `FC.STATE` | `state` | Ambient-condition axis |
 | `FC.TURBINE` | `turbine` | Wind-farm turbine axis |
+| `FC.TARGET_TURBINE` | `target_turbine` | Receiving turbine axis after the source turbine axis in farm pair data |
 | `FC.TARGET` | `target` | Target axis |
 | `FC.TPOINT` | `target_point` | Points within each target |
 | `FC.POINT` | `point` | Public point-result axis |

@@ -18,6 +18,27 @@ class RotorPoints(PartialWakesModel):
     rotor model.
     """
 
+    def wake_point_extent(self, algo: Algorithm) -> tuple[float, bool]:
+        """Bound the points provided by the farm calculation's rotor model.
+
+        Parameters
+        ----------
+        algo
+            Calculation algorithm with its rotor model configured.
+
+        Returns
+        -------
+        extent
+            The offset bound in rotor radii, at least one, and whether all
+            design points lie in the rotor plane.
+        """
+        return self._design_point_extent(algo.rotor_model.design_points())
+
+    def hub_wake_extent(self, algo: Algorithm, fdata: FData) -> float | None:
+        """Certify zero reach only when the rotor samples exactly its centre."""
+        design = algo.rotor_model.design_points()
+        return 0.0 if design.shape == (1, 3) and np.all(design == 0) else None
+
     def get_wake_points(
         self, algo: Algorithm, mdata: MData, fdata: FData
     ) -> tuple[np.ndarray, np.ndarray]:

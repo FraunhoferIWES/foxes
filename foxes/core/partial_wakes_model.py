@@ -26,6 +26,60 @@ class PartialWakesModel(Model):
     for rotor effective quantities.
     """
 
+    def wake_point_extent(self, algo: Algorithm) -> tuple[float, bool] | None:
+        """Bound the offsets of the wake evaluation points from each hub.
+
+        Parameters
+        ----------
+        algo
+            Calculation algorithm with its rotor model configured.
+
+        Returns
+        -------
+        extent
+            The largest offset in rotor radii and whether all points lie
+            in the rotor plane. Zero indicates hub-only stations, regardless
+            of how results at those stations are integrated over the rotor.
+            ``None`` means the point geometry is not certified.
+
+        Notes
+        -----
+        Override this contract when changing where the partial-wake model
+        evaluates the wake. Unlike ``hub_wake_extent()``, it only certifies
+        the point offsets, not the radial support of rotor integration.
+        It does not evaluate wake points or modify the calculation.
+        """
+        return None
+
+    @staticmethod
+    def _design_point_extent(design: np.ndarray) -> tuple[float, bool]:
+        """Bound existing rotor quadrature by at least the nominal radius."""
+        scale = np.linalg.norm(design, axis=1).max(initial=1.0)
+        return float(scale), bool(np.all(design[:, 0] == 0))
+
+    def hub_wake_extent(
+        self, algo: Algorithm, fdata: FData
+    ) -> np.ndarray | float | None:
+        """Bound rotor reach when the axial station is sampled at the hub.
+
+        Parameters
+        ----------
+        algo
+            The calculation algorithm before turbine ordering.
+        fdata
+            Farm data with hub geometry and diameters in original turbine order.
+
+        Returns
+        -------
+        extent
+            Maximum additional radial reach in metres beyond the wake model
+            radius or contour, scalar or on ``(FC.STATE, FC.TURBINE)``.
+            Return ``None`` if the model cannot bound rotor reach at a hub
+            axial station. The wake model separately certifies whether its
+            envelope bounds full support or is a threshold contour.
+        """
+        return None
+
     def check_wmodel(self, wmodel: WakeModel, error: bool = True) -> bool:
         """
         Checks the wake model type

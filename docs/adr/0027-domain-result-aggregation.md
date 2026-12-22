@@ -72,8 +72,8 @@ or cluster membership.
 uneven chunks, partial state selections, invalid weights and result keys.
 [Unit regressions][unit-tests] cover conversion when turbine power units differ.
 
-[turbine-evaluation]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/docs/adr/0022-output-selected-turbine-evaluation.md
-[grouped-presets]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/docs/adr/0029-grouped-output-preset-families.md
-[output-units]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/docs/adr/0032-output-dataset-units.md
-[aggregation-tests]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/tests/2_models/test_result_aggregation.py
-[unit-tests]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/tests/2_models/test_output_units.py
+[turbine-evaluation]: 0022-output-selected-turbine-evaluation.md
+[grouped-presets]: 0029-grouped-output-preset-families.md
+[output-units]: 0032-output-dataset-units.md
+[aggregation-tests]: ../../tests/2_models/test_result_aggregation.py
+[unit-tests]: ../../tests/2_models/test_output_units.py

@@ -86,9 +86,9 @@ def test():
     sfile = "wind_rose_bremen.csv"
     lfile = thisdir / "test_farm.csv"
     cases = [
-        (foxes.algorithms.Downwind, "rotor_wd"),
-        (foxes.algorithms.Iterative, "rotor_wd"),
-        (foxes.algorithms.Iterative, "rotor_wd_farmo"),
+        (foxes.algorithms.Downwind, "straight_mean_wd"),
+        (foxes.algorithms.Iterative, "straight_mean_wd"),
+        (foxes.algorithms.Iterative, "straight_mean_wd_farmo"),
     ]
     lims = {FV.REWS: 5e-7, FV.P: 5e-4}
 
@@ -185,7 +185,7 @@ def test_iterative_max_it_final_run_regression():
         mbook=mbook,
         rotor_model="grid16",
         wake_models=["Bastankhah2014_linear_k004", "IECTI2019_max"],
-        wake_frame="rotor_wd",
+        wake_frame="straight_mean_wd",
         partial_wakes="rotor_points",
         verbosity=0,
         max_it=1,

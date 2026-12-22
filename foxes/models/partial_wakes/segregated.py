@@ -35,6 +35,33 @@ class PartialSegregated(PartialWakesModel):
         self.YZ = self.var("YZ")
         self.W = self.var(FV.WEIGHT)
 
+    def wake_point_extent(self, algo: Algorithm) -> tuple[float, bool]:
+        """Bound the points provided by this model's own rotor.
+
+        Parameters
+        ----------
+        algo
+            Calculation algorithm. Its farm rotor does not set this bound.
+
+        Returns
+        -------
+        extent
+            The offset bound in rotor radii, at least one, and whether all
+            design points lie in the rotor plane.
+        """
+        return self._design_point_extent(self.rotor.design_points())
+
+    def hub_wake_extent(self, algo: Algorithm, fdata: FData) -> float | None:
+        """Certify zero reach when the separate wake rotor samples only the hub.
+
+        See Also
+        --------
+        foxes.core.partial_wakes_model.PartialWakesModel.hub_wake_extent
+            Arguments and the radial reach contract.
+        """
+        design = self.rotor.design_points()
+        return 0.0 if design.shape == (1, 3) and np.all(design == 0) else None
+
     def __repr__(self) -> str:
         return f"{type(self).__name__}(rotor_model={self.rotor.name})"
 

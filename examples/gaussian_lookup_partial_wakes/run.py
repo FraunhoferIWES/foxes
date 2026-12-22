@@ -161,7 +161,7 @@ def main(argv=None) -> None:
         wake_models=[args.wake_model],
         rotor_model=args.rotor,
         partial_wakes=args.partial_wakes,
-        wake_frame="rotor_wd",
+        wake_frame="straight_mean_wd",
         mbook=mbook,
         verbosity=max(args.verbosity - 1, 0),
     )

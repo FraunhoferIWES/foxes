@@ -270,7 +270,10 @@ class VortexSheet(TurbineInductionModel):
             downwind_index=downwind_index,
         )
 
-        sp_sel = (ct > 1e-8) & (x <= 0)
+        active = ct > 1e-8
+        if algo.has_max_wake_length:
+            active &= np.abs(wake_coos[..., 0]) <= algo.max_wake_length_km * 1e3
+        sp_sel = active & (x <= 0)
         ct_sel = ct[sp_sel]
         r_sph_sel = r_sph[sp_sel]
         R_sel = D[sp_sel] / 2
@@ -320,7 +323,7 @@ class VortexSheet(TurbineInductionModel):
 
         if not self.pre_rotor_only:
             sp_sel = (
-                (ct > 1e-8) & (x > 0) & (r > D / 2)
+                active & (x > 0) & (r > D / 2)
             )  # mirror in rotor plane and inverse blockage, but not directly behind rotor
             ct_sel = ct[sp_sel]
             r_sph_sel = r_sph[sp_sel]

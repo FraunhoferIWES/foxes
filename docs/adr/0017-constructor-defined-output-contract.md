@@ -2,7 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-11-10
-- Supersedes: The dataset-bound consumer contract for the classes promoted here.
+- Supersedes: The dataset-bound consumer contract for the classes promoted
+  here and the separate `calc_points(output=...)` selector in
+  [ADR-0012](0012-chunk-animation-output.md).
 
 ## Context
 

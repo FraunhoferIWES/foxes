@@ -56,6 +56,6 @@ writer when the full target-point geometry is needed.
 field selection, full writer geometry, exact count and calendar boundaries,
 incomplete tiles and write failures.
 
-[point-writers]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/foxes/models/outputs/point_results_writers.py
-[point-tests]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/tests/2_models/test_point_results_outputs.py
-[shared-point-collection]: https://github.com/FraunhoferIWES/foxes/blob/27e56f13726c830c62d8c933922a61a69eae71c6/docs/adr/0048-shared-point-collection.md
+[point-writers]: ../../foxes/models/outputs/point_results_writers.py
+[point-tests]: ../../tests/2_models/test_point_results_outputs.py
+[shared-point-collection]: 0048-shared-point-collection.md
