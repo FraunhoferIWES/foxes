@@ -221,7 +221,8 @@ class DaskProcessRunner(ProcessEngineRunner):
         out_dims
             Scientific model's output dimensions.
         utm_zone
-            UTM zone number and latitude band to set in the worker.
+            UTM zone number and latitude band to set in the worker. It replaces
+            a different zone kept from an earlier calculation of this worker.
         cpars
             Scientific calculation parameters; nested futures are resolved first.
 
@@ -235,6 +236,9 @@ class DaskProcessRunner(ProcessEngineRunner):
         # Distributed workers may run several tasks in one process or thread pool.
         algo = deepcopy(algo)
         if utm_zone is not None:
+            # A reused worker may still hold the zone of an earlier calculation.
+            if config.utm_zone_set and config.utm_zone != utm_zone:
+                config.reset_utm_zone()
             config.set_utm_zone(*utm_zone)
         mdata = self._recombine_mdata_with_shared(mdata, shared)
         return super().run(

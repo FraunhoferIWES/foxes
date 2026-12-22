@@ -159,7 +159,8 @@ Geographic turbine layouts use one shared UTM projection for the calculation,
 even when turbines lie in different native zones. An existing configured zone
 takes precedence over farm-centre or turbine-based inference. Farm-centre
 inference accounts for the antimeridian. An explicitly selected zone must agree
-with the configured projection.
+with the configured projection. `config.reset_utm_zone()` clears the zone between
+independent calculations in one process.
 
 ### Dimensions And Variables
 

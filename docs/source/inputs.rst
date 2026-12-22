@@ -57,6 +57,12 @@ zone such as ``utm_zone="32U"``. An explicit zone must match any zone already
 configured. Supply projected inputs, such as layout boundaries and projected
 inflow data, in that same zone.
 
+The zone stays configured for the whole Python session. When calculating
+independent farms one after another, call ``foxes.config.reset_utm_zone()``
+before creating the next farm, so that it can select its own zone. Otherwise a
+farm far outside the first zone is projected with a noticeable rotation against
+geographic north.
+
 .. _eurowindwakes-layout:
 
 EuroWindWakes layout
