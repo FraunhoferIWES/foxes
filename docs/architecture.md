@@ -449,12 +449,13 @@ Iterative and Sequential use explicit intermediate collectors. Iterative keeps
 all convergence fields in downwind order and restores farm order only for final
 outputs. Requested output models are initialized and executed only in its final
 evaluation pass; a separate internal collector serves the convergence loop.
-Streamline geometry is cached in canonical source-coordinate order and selected
-back into each caller's turbine order. Projection finds the closest horizontal
-segment independently of the segment block size. Ordering extends both end
-segments; wake evaluation extends only the first segment upstream for induction
-and lets wake models apply the axial cutoff. Both Downwind and Iterative preserve
-source identities across farm calculations and independent point evaluation.
+Streamline geometry is cached only within the worker task, in canonical
+source-coordinate order. Each task selects paths back into its supplied turbine
+order. A point task integrates from its own farm and ambient inputs regardless
+of other tasks or previous farm calculations. Projection finds the closest
+horizontal segment independently of the segment block size. Wake evaluation
+extends the first segment upstream for induction and keeps the configured
+axial cutoff inclusive, including at the final path knot.
 Cache lookups across target chunks retain current-state label selection; only
 lookbacks to historical state chunks bypass that alignment.
 The `"default"` farm-field set includes thrust coefficients alongside standard
@@ -1134,11 +1135,12 @@ subprocess.
 - `Streamlines2D` uses path-wide spatial queries and bounded projection blocks
   to find wake dependencies at the same hub coordinates used for evaluation.
   For certified full-support wakes and supported threshold contours, sparse
-  hits stay in worker-local chunk metadata and bound the farm sweep. They
-  are not serialized or used for point wakes. The projection fallback is
-  available only with threshold envelopes disabled. It does not guarantee
-  dependencies or avoid all-pair work, but does not allocate a dense pair
-  matrix. See [ADR-0059](adr/0059-streamline-dependency-ordering.md).
+  hits and trajectories stay in worker-local chunk metadata. The farm sweep
+  projects only hits, even when the accumulation slice contains misses.
+  Point tasks integrate their own trajectories and do not use farm hits.
+  Without certified support, threshold envelopes must be disabled and
+  `Iterative` evaluates both turbine directions without screening.
+  See [ADR-0060](adr/0060-streamline-task-lifetime.md).
 
 - For finite wake length in farm and point calculations, the wake frame trims
   each candidate slice to its outermost eligible in-range targets. This avoids

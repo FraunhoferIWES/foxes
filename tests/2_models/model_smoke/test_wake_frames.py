@@ -15,7 +15,7 @@ from foxes.models.wake_frames import seq_dynamic_wakes
 from foxes.models.wake_frames.dynamic_wakes import DynamicWakes
 from foxes.models.wake_frames.straight_mean_wd import StraightMeanWD
 from foxes.models.wake_frames.seq_dynamic_wakes import SeqDynamicWakes
-from foxes.utils import wd2uv
+from foxes.utils import uv2wd, wd2uv
 
 from _model_smoke_helpers import run_model_smoke
 
@@ -68,6 +68,7 @@ def test_streamlines_projects_onto_closest_segment_across_blocks(
     monkeypatch.setattr(frame, "_get_streamlines", lambda *args: path)
     algo = SimpleNamespace(
         n_turbines=1,
+        max_wake_length_km=0.3,
         states=SimpleNamespace(output_point_vars=lambda algo: [FV.WD, FV.WS]),
         wake_deflection=NoDeflection(),
     )
@@ -117,6 +118,34 @@ def test_streamlines_projects_onto_closest_segment_across_blocks(
 def test_streamlines_rejects_nonpositive_projection_steps(step, block_size, parameter):
     with pytest.raises(ValueError, match=parameter):
         Streamlines2D(step, chunksize_steps=block_size)
+
+
+@pytest.mark.parametrize(
+    "last_step, check, crosses",
+    [
+        ([0.0, -1.0], True, True),
+        ([0.0, -1.0], False, True),
+        ([-0.6, -0.8], True, False),
+    ],
+)
+def test_streamlines_detects_crossing_between_knots(last_step, check, crosses):
+    wd = iter(uv2wd(np.array([[1.0, 0.0], [-0.5, np.sqrt(3) / 2], last_step])))
+    frame = Streamlines2D(1.0, intersection_error=check)
+    algo = SimpleNamespace(
+        max_wake_length_km=0.003,
+        states=SimpleNamespace(
+            calculate=lambda *args: {FV.WD: np.array([[[next(wd)]]])}
+        ),
+    )
+    fdata = _farm_data(np.array([[[0.0, 0.0, 90.0]]]), {})
+    mdata = MData()
+    if check and crosses:
+        with pytest.raises(RuntimeError, match="self-intersection.*segments 0 and 2"):
+            frame._get_streamlines(algo, mdata, fdata)
+    else:
+        path = frame._get_streamlines(algo, mdata, fdata)[0, 0]
+        assert path[2, 1] > 0.0
+        assert (path[3, 1] < 0.0) == crosses
 
 
 @pytest.mark.parametrize("dtype,n_points", [(np.float32, 1), (np.float64, 9)])

@@ -141,6 +141,10 @@ PREV_FARM_RESULTS = "prev_farm_results"
 """Identifier for previous iteration farm results
 """
 
+ITERATIVE_FARM_PASS = "iterative_farm_pass"
+""" Chunk metadata marking a farm pass that evaluates both turbine directions.
+"""
+
 FARM_RESULTS = "farm_results"
 """Identifier for farm results dataset
 """

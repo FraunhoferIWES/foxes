@@ -1445,15 +1445,16 @@ This major version introduces the concept of `Engines` which handle the chunking
   - Enable threshold envelopes by default in `Streamlines2D` and its model-book
     presets. Gaussian contours order and screen farm wakes; point wakes retain
     their tails. Set `use_threshold_envelopes=False` or use the `_unclipped`
-    suffix to disable threshold screening and allow projection fallback.
+    suffix to disable threshold screening. Uncertified configurations require
+    Iterative rather than silently dropping dependencies in a one-pass sweep.
 - Tests:
   - Check all built-in partial-wake models against point-wake references on
     receiving rotors whose diameters differ from the source rotor diameter.
 - Performance:
   - Keep spatial wake screening active for other states when a broad query
     in a `straight` calculation exceeds one state's candidate budget.
-  - Reuse sparse streamline dependencies in the farm sweep and bound
-    projection-fallback memory without changing its ordering.
+  - Project only sparse streamline hits in the farm sweep and keep trajectories
+    in worker tasks rather than transferring them to the parent process.
 - Documentation:
   - Require approval for explicit dependencies on derived classes and direct
     contributors to use the owning component's contract instead.
@@ -1467,6 +1468,9 @@ This major version introduces the concept of `Engines` which handle the chunking
     step.
   - Do not add streamline dependencies below the wake's active axial range,
     and distinguish turbines in dependency cycles from downstream turbines.
+  - Make streamline point chunks independent of prior farm and point chunks.
+    Reject controller-driven hub motion and nonfinite flow, detect crossing
+    path segments, and retain wakes at the inclusive axial endpoint.
   - Fix mixed-diameter rotor averages for top-hat, axisymmetric and Gaussian
     partial wakes (analytical and lookup). They now use the receiving rotor
     diameter instead of the source diameter to average the wake.

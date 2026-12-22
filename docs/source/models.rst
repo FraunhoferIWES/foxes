@@ -310,10 +310,14 @@ contains many pre-defined wake frames, for example:
   Use ``streamlines_<step>_unclipped`` or
   ``streamlines_<step>_c<chunksize>_unclipped`` (Python:
   ``Streamlines2D(step, use_threshold_envelopes=False)``) to disable threshold
-  screening. If any wake then lacks a certified full-support envelope for
-  the configured geometry, the whole farm uses projection-based ordering,
-  which does not guarantee all wake dependencies are respected. This also
-  permits upstream induction, subject to the configured wake length.
+  screening. If any configured wake lacks certified full support, use
+  ``Iterative``. It evaluates wakes on both sides of each source in
+  turbine order, including upstream induction within the configured wake
+  length. A one-pass solve raises instead of dropping wakes. Supply hub
+  positions before the solve; positions can vary by state, but turbine
+  controllers must not move hubs during the calculation. Nonfinite sampled
+  directions raise an error, as do intersecting path segments unless
+  ``intersection_error=False``.
 * `dyn_wakes`, `dyn_wakes_<length>`: Dynamic flow following wakes for inhomogeneous wind data, optionally with maximal wake length `length`, e.g. `length=8km` or `length=4321m`, or other values with one of those two units. See the Dynamic Wakes 1 example.
 * `timelines`, `timelines_<dt>`: Dynamic flow following wakes for spatially homogeneous wind data, optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 2 example.
 * `seq_dyn_wakes`, `seq_dyn_wakes_<dt>`: Sequential state evaluation (caution: slow, no state chunking), optionally with time step `dt`, e.g. `dt=10s` or `dt=1min`, or other values with one of those two units. See the Dynamic Wakes 3 example.

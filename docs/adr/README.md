@@ -72,7 +72,8 @@ for the current implementation.
 | [0056](0056-rolling-engine-queue.md) | Accepted | Refill eager calculation queues on completion while bounding unmerged chunks and preserving ordered delivery. |
 | [0057](0057-wake-envelopes.md) | Accepted | Bind wake envelopes as temporary radius functions and let induction laws certify their bounds. |
 | [0058](0058-straight-wake-frame.md) | Accepted | Topologically order straight envelope hits and evaluate them using contiguous slices in the Downwind farm sweep. |
-| [0059](0059-streamline-dependency-ordering.md) | Accepted | Use sparse, worker-local wake dependency graphs to order certified streamline configurations. |
+| [0059](0059-streamline-dependency-ordering.md) | Accepted; uncertified ordering and trajectory lifetime superseded by [0060](0060-streamline-task-lifetime.md) | Use sparse, worker-local wake dependency graphs to order certified streamline configurations. |
+| [0060](0060-streamline-task-lifetime.md) | Accepted | Keep streamline trajectories task-local and require an all-pairs iterative solve when wake dependencies cannot be certified. |
 
 ## When To Add An ADR
 

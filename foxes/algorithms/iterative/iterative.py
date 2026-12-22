@@ -382,12 +382,14 @@ class Iterative(Downwind):
             }
 
         # Pass previous data through chunk metadata without mutating running models.
+        extra_data = {**kwargs.pop("extra_data", {}), FC.ITERATIVE_FARM_PASS: True}
         return super()._launch_parallel_farm_calc(
             mlist,
             *data,
             farm_data=prev_fres,
             iterative=True,
             sel=sel,
+            extra_data=extra_data,
             **kwargs,
         )
 

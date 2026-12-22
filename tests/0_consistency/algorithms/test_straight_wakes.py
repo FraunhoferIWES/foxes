@@ -8,11 +8,11 @@ import pytest
 import foxes
 import foxes.constants as FC
 import foxes.variables as FV
-from foxes.core import FData, MData, WakeFrame
+from foxes.core import FData, MData, TurbineModel, WakeFrame
 from foxes.models.ground_models.no_ground import NoGround
 from foxes.models.wake_frames import StraightMeanWD
 from foxes.models.wake_frames import straight as straight_module
-from foxes.models.wake_frames import streamlines as streamlines_module
+from foxes.utils import uv2wd
 
 
 JENSEN = "Jensen_linear_k004"
@@ -204,9 +204,13 @@ def test_streamline_contours_keep_gaussian_wakes_after_permutation():
     xy = [(0.0, 0.0), (500.0, 0.0), (250.0, 1800.0)]
     options = dict(state_type=_OpposingRows, max_wake_length_km=1.0)
     reference = _farm_algo(
-        xy, GAUSSIAN, [270, 90], frame="streamlines_100_unclipped", **options
+        xy,
+        GAUSSIAN,
+        [270, 90],
+        frame="streamlines_100_unclipped",
+        algorithm=foxes.algorithms.Iterative,
+        **options,
     )
-    reference.wake_frame.calc_order = lambda *args: np.array([[0, 2, 1], [1, 2, 0]])
     with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
         expected = reference.calc_farm()
         joined = _farm_run(xy, GAUSSIAN, [270, 90], frame="streamlines_100", **options)
@@ -245,7 +249,11 @@ def test_streamline_contour_masks_farm_tails_but_not_points(algorithm):
     with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
         farm = algo.calc_farm()
         point = algo.calc_points(farm, np.array([[500.0, 280.0, 92.0]]))
-        unpruned = _farm_run(*args, frame="streamlines_100_unclipped", **options)
+        unpruned = _farm_run(
+            *args,
+            frame="streamlines_100_unclipped",
+            **{**options, "algorithm": foxes.algorithms.Iterative},
+        )
     with foxes.Engine.new("numpy", chunk_size_states=1, verbosity=0):
         split = algo.calc_farm()
 
@@ -297,54 +305,171 @@ def test_streamline_contour_rejects_non_hub_sampling():
 
 
 def test_streamline_sweep_projects_only_sparse_hits(monkeypatch):
-    xy = [(0.0, i * 2500.0) for i in range(128)] + [(500.0, 0.0)]
+    n_rows = 12
+    xy = [(x, i * 2500.0) for i in range(n_rows) for x in (0.0, 300.0, 600.0)]
     algo = _farm_algo(
         xy,
         JENSEN,
-        [270],
+        [270, 90],
         frame="streamlines_100",
         partial_wakes="centre",
         max_wake_length_km=1.0,
     )
     project = algo.wake_frame._project
-    widths = []
+    get_wake_coos = algo.wake_frame.get_wake_coos
+    n_projected = 0
 
     def record(points, paths, **kwargs):
-        if kwargs.get("out") is not None:
-            widths.append(points.shape[1])
+        nonlocal n_projected
+        n_projected += points.shape[0] * points.shape[1]
         return project(points, paths, **kwargs)
 
-    monkeypatch.setattr(algo.wake_frame, "_project", record)
+    def record_sweep(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(algo.wake_frame, "_project", record)
+            return get_wake_coos(*args, **kwargs)
+
+    monkeypatch.setattr(algo.wake_frame, "get_wake_coos", record_sweep)
     with foxes.Engine.new("numpy", verbosity=0):
         result = algo.calc_farm()
-    assert result[FV.REWS].values[0, -1] < 7.9
-    assert sum(widths) == 1
+    assert np.all(result[FV.REWS].values[0, 2::3] < 7.9)
+    assert np.all(result[FV.REWS].values[1, 0::3] < 7.9)
+    assert n_projected == 2 * n_rows * 3
 
 
-def test_streamline_blocked_fallback_keeps_lexicographic_order(monkeypatch):
-    algo = _farm_algo(
-        STAGGERED,
-        GAUSSIAN,
-        [270, 90],
+def test_streamline_unclipped_requires_iterative_without_certified_support():
+    xy = [(0.0, 0.0), (500.0, 0.0), (250.0, 1800.0)]
+    options = dict(
         state_type=_OpposingRows,
         frame="streamlines_100_unclipped",
         partial_wakes="centre",
         max_wake_length_km=1.0,
     )
-    frame = algo.wake_frame
-    project_order = frame.calc_order
-    monkeypatch.setattr(streamlines_module, "_ORDER_TARGET_BLOCK", 3)
-
-    def compare(algo, mdata, fdata):
-        actual = project_order(algo, mdata, fdata)
-        hubs = fdata[FV.TXYH]
-        paths = frame._get_streamlines(algo, mdata, fdata)
-        x = frame._project(hubs, paths, downstream_extension=True)[..., 0]
-        np.testing.assert_array_equal(actual, np.lexsort(x.swapaxes(0, 1), axis=-1))
-        return actual
-
-    monkeypatch.setattr(frame, "calc_order", compare)
     with foxes.Engine.new("numpy", verbosity=0):
+        with pytest.raises(ValueError, match="Use the Iterative solver"):
+            _farm_run(xy, GAUSSIAN, [270], **options)
+        options["algorithm"] = foxes.algorithms.Iterative
+        forward = _farm_run(xy, GAUSSIAN, [270], **options)
+        reverse = _farm_run(xy[::-1], GAUSSIAN, [270], **options)
+    assert forward[FV.REWS].values[0, 1] < 7.9
+    np.testing.assert_allclose(forward[FV.REWS], reverse[FV.REWS].values[:, ::-1])
+
+
+@pytest.mark.parametrize("backend", ["process", "mpi"])
+def test_streamline_point_chunks_use_their_own_geometry(backend):
+    engine_options = {}
+    if backend == "mpi":
+        if os.environ.get("FOXES_TEST_CLUSTER_ENGINES") != "1":
+            pytest.skip("Set FOXES_TEST_CLUSTER_ENGINES=1 to test the MPI runtime")
+        pytest.importorskip("mpi4py.futures")
+        engine_options["pool_args"] = {"path": [str(Path(__file__).resolve().parent)]}
+
+    options = dict(
+        frame="streamlines_100", partial_wakes="centre", max_wake_length_km=1.0
+    )
+    shifted = [(0.0, 300.0), (500.0, 300.0)]
+    directions = [270, 90, 280]
+    points = np.array([[200.0, 300.0, 90.0], [300.0, 300.0, 92.0]])
+    algo = _farm_algo(shifted, JENSEN, directions, **options)
+    other = _farm_algo([(0.0, 0.0), (500.0, 0.0)], JENSEN, directions, **options)
+    fresh = _farm_algo(shifted, JENSEN, directions, **options)
+    with foxes.Engine.new(
+        backend, n_procs=2, chunk_size_states=2, verbosity=0, **engine_options
+    ):
+        farm = algo.calc_farm()
+        other.calc_farm()
+    assert all(
+        algo.wake_frame.WPOINTS not in chunk for chunk in algo.chunk_store.values()
+    )
+    with foxes.Engine.new("numpy", chunk_size_states=2, verbosity=0):
+        expected = algo.calc_points(farm, points)[FV.WS]
+        np.testing.assert_allclose(other.calc_points(farm, points)[FV.WS], expected)
+    with foxes.Engine.new(
+        backend,
+        n_procs=2,
+        chunk_size_states=1,
+        chunk_size_points=1,
+        verbosity=0,
+        **engine_options,
+    ):
+        np.testing.assert_allclose(fresh.calc_points(farm, points)[FV.WS], expected)
+    assert np.all(expected.values[0] < 7.0)
+
+
+@pytest.mark.parametrize(
+    "algorithm", [foxes.algorithms.Downwind, foxes.algorithms.Iterative]
+)
+def test_streamline_rejects_controller_driven_hubs(algorithm):
+    class MoveHub(TurbineModel):
+        def output_farm_vars(self, algo):
+            return [FV.TXYH]
+
+        def calculate(self, algo, mdata, fdata, st_sel):
+            fdata[FV.TXYH][..., 1][st_sel] = 0.0
+            return {FV.TXYH: fdata[FV.TXYH]}
+
+    algo = _farm_algo(
+        [(0.0, 300.0), (500.0, 0.0)],
+        JENSEN,
+        [270],
+        frame="streamlines_100_unclipped",
+        partial_wakes="centre",
+        max_wake_length_km=1.0,
+        algorithm=algorithm,
+    )
+    algo.mbook.turbine_models["move_hub"] = MoveHub()
+    algo.farm.turbines[0].insert_model(0, "move_hub")
+    with (
+        foxes.Engine.new("numpy", verbosity=0),
+        pytest.raises(ValueError, match="Controller-driven hub motion"),
+    ):
+        algo.calc_farm()
+
+
+def test_streamline_wake_length_includes_oblique_endpoint():
+    target = np.array([300.0, 400.0])
+    outside = target * 1.00001
+    wd = float(uv2wd(target[None])[0])
+    options = dict(
+        frame="streamlines_100",
+        partial_wakes="centre",
+        max_wake_length_km=0.5,
+    )
+    algo = _farm_algo([(0.0, 0.0), target], JENSEN, [wd], **options)
+    source = _farm_algo([(0.0, 0.0)], JENSEN, [wd], **options)
+    with foxes.Engine.new("numpy", verbosity=0):
+        farm = algo.calc_farm()
+        points = source.calc_points(
+            source.calc_farm(), np.array([[*target, 92.0], [*outside, 92.0]])
+        )
+    assert farm[FV.REWS].values[0, 1] < 7.0
+    assert points[FV.WS].values[0, 1] == pytest.approx(8.0)
+    np.testing.assert_allclose(farm[FV.REWS].values[:, 1], points[FV.WS].values[:, 0])
+
+
+def test_streamline_rejects_nonfinite_direction_between_hubs():
+    class MissingDirection(foxes.input.states.StatesTable):
+        def calculate(self, algo, mdata, fdata, tdata):
+            result = super().calculate(algo, mdata, fdata, tdata)
+            x = tdata[FC.TARGETS][..., 0]
+            result[FV.WD] = np.where((x > 70.0) & (x < 130.0), np.nan, result[FV.WD])
+            return result
+
+    algo = _farm_algo(
+        [(0.0, 0.0), (500.0, 0.0)],
+        JENSEN,
+        [270],
+        state_type=MissingDirection,
+        frame="streamlines_100",
+        partial_wakes="centre",
+        max_wake_length_km=1.0,
+    )
+    with (
+        foxes.Engine.new("numpy", verbosity=0),
+        pytest.raises(
+            ValueError, match=r"Nonfinite wind direction.*s0.*column 0, step 1"
+        ),
+    ):
         algo.calc_farm()
 
 

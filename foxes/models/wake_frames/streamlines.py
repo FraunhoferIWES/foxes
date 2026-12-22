@@ -61,23 +61,17 @@ class Streamlines2D(WakeFrame):
             Interpolation parameters for centre line
             point interpolation
         intersection_error
-            Whether to check for streamline
-            self-intersections
+            Whether to reject intersecting streamline segments.
         use_threshold_envelopes
             Allow finite, nondecreasing threshold envelopes (such as Gaussian
             contours) when ordering and screening farm wakes. Enabled by
             default. This can omit nonzero contributions outside the contour;
             point wakes are unchanged. Certified full-support envelopes are
             used in either mode. Set to ``False`` to disable threshold
-            screening and allow projection ordering when full support cannot
-            be certified.
+            screening. Without certified full support, the farm calculation
+            requires the ``Iterative`` solver.
         kwargs
             Additional parameters for the base class
-
-        Raises
-        ------
-        ValueError
-            If the step size or segment block size is invalid.
         """
         super().__init__(**kwargs)
         if not np.isfinite(step) or step <= 0:
@@ -93,7 +87,6 @@ class Streamlines2D(WakeFrame):
         self.use_threshold_envelopes = use_threshold_envelopes
 
         self.WPOINTS = self.var("wpoints")
-        self.STEP = self.var("step")
 
     def calc_order(self, algo: Algorithm, mdata: MData, fdata: FData) -> np.ndarray:
         """
@@ -117,24 +110,26 @@ class Streamlines2D(WakeFrame):
         Raises
         ------
         ValueError
-            If the graph contains a cycle, its geometry is invalid, or the
-            threshold-envelope mode cannot certify the configured geometry.
+            If the graph contains a cycle, the hub geometry is invalid or
+            controller-driven, or the configured wake support is not eligible for
+            the solver.
 
         Notes
         -----
         For eligible configurations the sparse per-wake graphs are retained
-        in worker-local model data for the farm sweep. Other configurations
-        fall back to lexicographic projection ordering only when threshold
-        envelopes are disabled. The fallback does not guarantee that all
-        dependencies are met.
+        in worker-local model data for the farm sweep. Uncertified configurations
+        with threshold envelopes disabled use a mean-direction order with the
+        ``Iterative`` solver, which evaluates wakes in both turbine directions.
 
         """
         length = self._wake_length(algo)
+        outputs = set(algo.farm_controller.output_farm_vars(algo))
+        if algo.wake_models and outputs.intersection((FV.X, FV.Y, FV.H, FV.TXYH)):
+            raise ValueError(
+                f"{self.name}: Controller-driven hub motion during a farm "
+                "calculation is unsupported. Supply hub positions before the solve."
+            )
         envelopes = self._ordering_envelopes(algo, mdata, fdata, length)
-        key = self.var("ordered_hits")
-        if envelopes is None:
-            mdata.extra_data[key] = {}
-            return self._projection_order(algo, mdata, fdata)
 
         # Use the mean direction as a priority, not as the dependency geometry.
         hubs = fdata[FV.TXYH]
@@ -147,6 +142,10 @@ class Streamlines2D(WakeFrame):
         order = np.lexsort((hubs[..., 2], hubs[..., 1], hubs[..., 0], distance)).astype(
             config.dtype_int, copy=False
         )
+        key = self.var("ordered_hits")
+        if envelopes is None:
+            mdata.extra_data[key] = {}
+            return order
 
         # Repair the order using the union, but keep hits separate for each wake.
         hits = self._hits(algo, mdata, fdata, envelopes, length)
@@ -168,12 +167,18 @@ class Streamlines2D(WakeFrame):
             raise ValueError(f"{self.name}: Wake length must be finite and nonnegative")
         return length
 
-    def _unsupported_envelope(self, reason: str) -> None:
-        """Reject an unsupported configuration in threshold-envelope mode."""
+    def _unsupported_envelope(self, mdata: MData, reason: str) -> None:
+        """Require a solver that can evaluate uncertified wakes in both directions."""
         if self.use_threshold_envelopes:
             raise ValueError(
                 f"{self.name}: Threshold-envelope mode requires {reason}. "
-                "Set use_threshold_envelopes=False to allow projection fallback."
+                "Use Iterative with use_threshold_envelopes=False to evaluate "
+                "uncertified wakes without clipping."
+            )
+        if not mdata.extra_data.get(FC.ITERATIVE_FARM_PASS, False):
+            raise ValueError(
+                f"{self.name}: One-pass streamline ordering requires {reason}. "
+                "Use the Iterative solver for this unclipped configuration."
             )
 
     def _ordering_envelopes(
@@ -184,11 +189,11 @@ class Streamlines2D(WakeFrame):
             return {}
         deflection = algo.wake_deflection
         if deflection is None or not deflection.preserves_wake_support:
-            self._unsupported_envelope("support-preserving wake deflection")
+            self._unsupported_envelope(mdata, "support-preserving wake deflection")
             return None
         outputs = algo.farm_controller.output_farm_vars(algo)
-        if {FV.X, FV.Y, FV.H, FV.TXYH, FV.D}.intersection(outputs):
-            self._unsupported_envelope("fixed hub positions and diameters")
+        if FV.D in outputs:
+            self._unsupported_envelope(mdata, "fixed rotor diameters")
             return None
 
         # With threshold contours disabled, require certified full support.
@@ -199,19 +204,25 @@ class Streamlines2D(WakeFrame):
                 linear
                 or (self.use_threshold_envelopes and model.envelope_is_nondecreasing)
             ):
-                self._unsupported_envelope(f"a downstream envelope for '{name}'")
+                self._unsupported_envelope(
+                    mdata, f"a certified downstream envelope for '{name}'"
+                )
                 return None
             if not algo.ground_models[name].preserves_wake_support:
-                self._unsupported_envelope(f"support-preserving ground for '{name}'")
+                self._unsupported_envelope(
+                    mdata, f"support-preserving ground for '{name}'"
+                )
                 return None
             if model.envelope_requires_zero_yawm and (
                 FV.YAWM in outputs or getattr(model, FV.YAWM, None) != 0
             ):
-                self._unsupported_envelope(f"zero yaw misalignment for '{name}'")
+                self._unsupported_envelope(mdata, f"zero yaw misalignment for '{name}'")
                 return None
             extent = algo.partial_wakes[name].hub_wake_extent(algo, fdata)
             if extent is None:
-                self._unsupported_envelope(f"hub-based wake sampling for '{name}'")
+                self._unsupported_envelope(
+                    mdata, f"hub-based wake sampling for '{name}'"
+                )
                 return None
             extent = np.broadcast_to(extent, fdata[FV.D].shape)
             if not np.all(np.isfinite(extent) & (extent >= 0)):
@@ -219,7 +230,7 @@ class Streamlines2D(WakeFrame):
             radius = self._bind_envelope(algo, mdata, fdata, name)
             end = radius(length)
             if not np.isfinite(end).all():
-                self._unsupported_envelope(f"a finite wake radius for '{name}'")
+                self._unsupported_envelope(mdata, f"a finite wake radius for '{name}'")
                 return None
             bounds[name] = (radius(0.0) if linear else None, end, extent)
         return bounds
@@ -321,6 +332,7 @@ class Streamlines2D(WakeFrame):
                     hubs[None, targets],
                     paths[None, source, None],
                     downstream_extension=False,
+                    wake_length=length,
                 )
                 x, y = xy[0, 0].T
                 radial = np.hypot(y, hubs[targets, 2] - hubs[source, 2])
@@ -389,8 +401,9 @@ class Streamlines2D(WakeFrame):
         """Return ordered slice bounds and mask functions for this worker's farm chunk.
 
         If an iterative pass starts without ordering metadata, rebuild the
-        graphs from its already ordered farm data. Projection fallback does
-        not supply masks. See `WakeFrame.get_farm_wake_targets` for dimensions.
+        graphs from its already ordered farm data. Uncertified wakes in the
+        ``Iterative`` solver do not supply masks. See
+        `WakeFrame.get_farm_wake_targets` for dimensions.
         """
         n_states, n_turbines = fdata[FV.TXYH].shape[:2]
         hits = mdata.extra_data.get(self.var("ordered_hits"))
@@ -406,45 +419,7 @@ class Streamlines2D(WakeFrame):
                     algo, mdata, fdata, envelopes, length
                 ).items()
             }
-        # Cache the fixed-geometry permutation once for masked farm evaluations.
-        if any(graph.nnz for graph in hits.values()):
-            mdata.extra_data[self.var("source_order")] = np.argsort(
-                self._source_order(fdata), axis=1
-            )
         return sweep_targets(hits, n_states)
-
-    @staticmethod
-    def _source_order(fdata: FData) -> np.ndarray:
-        """Return the cache's canonical list of source indices for each state."""
-        centres = fdata[FV.TXYH]
-        return np.lexsort((centres[..., 2], centres[..., 1], centres[..., 0]))
-
-    def _projection_order(
-        self, algo: Algorithm, mdata: MData, fdata: FData
-    ) -> np.ndarray:
-        """Retain lexicographic ordering without materializing its pair matrix."""
-        hubs = fdata[FV.TXYH]
-        n_states, n_turbines = hubs.shape[:2]
-        order = np.broadcast_to(
-            np.arange(n_turbines, dtype=config.dtype_int), hubs.shape[:2]
-        )
-        if n_turbines < 2:
-            return order.copy()
-
-        # Stable sorts apply lexsort keys in order from least to most significant.
-        paths = self._get_streamlines(algo, mdata, fdata)
-        states = np.arange(n_states)[:, None]
-        x = np.empty(hubs.shape[:2], dtype=config.dtype_double)
-        for source in range(n_turbines):
-            for start in range(0, n_turbines, _ORDER_TARGET_BLOCK):
-                targets = slice(start, start + _ORDER_TARGET_BLOCK)
-                x[:, targets] = self._project(
-                    hubs[states, order[:, targets]],
-                    paths[:, source : source + 1],
-                    downstream_extension=True,
-                )[:, 0, :, 0]
-            order = np.take_along_axis(order, x.argsort(axis=1, kind="stable"), axis=1)
-        return order
 
     def _get_streamlines(
         self,
@@ -452,128 +427,130 @@ class Streamlines2D(WakeFrame):
         mdata: MData,
         fdata: FData,
         downwind_index: int | None = None,
-        source_order: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Return cached streamlines aligned with the supplied farm chunk.
-
-        Cache sources in coordinate order so original-order point inputs and
-        downwind-order farm inputs share the geometry without changing source
-        identities. Return shape ``(state, turbine, step, xy)`` in ``fdata`` order,
-        retaining only the requested source column when ``downwind_index`` is set.
-        """
-
-        cpoints = mdata.chunki_points
-        assert cpoints is not None, "Missing points chunk index in mdata"
-
-        # Canonical source order is independent of farm/downwind permutations.
+        """Return task-local paths in farm data order, or just the named source."""
         centres = fdata[FV.TXYH]
-        ssel = np.arange(len(centres))[:, None]
+        states = np.arange(len(centres))[:, None]
+        cached = mdata.extra_data.get(self.WPOINTS)
+        key = self.var("source_order")
+        mapping = mdata.extra_data.get(key)
 
-        # check if already computed:
-        wpoints = algo.get_from_chunk_store(
-            name=self.WPOINTS, mdata=mdata, prev_t=cpoints, error=False
-        )
-        # compute chunk store
-        if wpoints is None:
-            assert cpoints == 0, (
-                f"Wake frame '{self.name}': Streamlines can only be computed "
-                f"from the start of the points chunk (chunki_points=0), "
-                f"found (chunki_states, chunki_points)=({mdata.chunki_states}, {cpoints}). "
-                f"Existing chunk store keys: {list(algo.chunk_store.keys())}"
-            )
+        # Reindex once when the sweep or an output changes the turbine order.
+        if downwind_index is None or mapping is None or mapping[0] is not centres:
+            order = np.lexsort((centres[..., 2], centres[..., 1], centres[..., 0]))
+            hubs = centres[states, order]
+            if cached is None or not np.array_equal(cached[0], hubs):
+                wpoints = self._integrate_streamlines(algo, mdata, fdata, hubs, order)
+                mdata.extra_data[self.WPOINTS] = (hubs, wpoints)
+                mdata.extra_data.pop(key, None)
+            else:
+                wpoints = cached[1]
+            source_order = np.argsort(order, axis=1)
+            if downwind_index is not None:
+                mdata.extra_data[key] = (centres, source_order)
+        else:
+            assert cached is not None
+            wpoints, source_order = cached[1], mapping[1]
 
-            # prepare:
-            n_states = mdata.n_states
-            n_turbines = algo.n_turbines
-            max_wake_length_km = algo.max_wake_length_km
-            if not np.isfinite(max_wake_length_km) or max_wake_length_km < 0:
-                raise ValueError(
-                    f"{self.name}: Wake length must be finite and nonnegative"
-                )
-            n_steps = max(1, int(np.ceil(max_wake_length_km * 1e3 / self.step))) + 1
-            states_ovars = algo.states.output_point_vars(algo)
-            assert FV.WD in states_ovars and FV.WS in states_ovars, (
-                f"Wake frame '{self.name}': Require '{FV.WD}' and '{FV.WS}' in states output, found {states_ovars}"
-            )
-
-            # compute streamline points, starting at rotor centres:
-            order = self._source_order(fdata)
-            wpoints = np.full(
-                (n_states, n_turbines, n_steps, 3), np.nan, dtype=config.dtype_double
-            )
-            wpoints[:, :, 0, :2] = centres[ssel, order, :2]
-            wpoints[:, :, :, 2] = centres[ssel, order, None, 2]
-            for i_step in range(1, n_steps):
-                # get local wind vector directions:
-                tdata = TData.from_points(
-                    points=wpoints[:, :, i_step - 1, :], mdata=mdata
-                )
-                wpres = algo.states.calculate(algo, mdata, fdata, tdata)
-                nx = wd2uv(wpres[FV.WD][:, :, 0])
-                del tdata, wpres
-
-                # advance point:
-                wpoints[:, :, i_step, :2] = (
-                    wpoints[:, :, i_step - 1, :2] + nx * self.step
-                )
-
-                # check for self-intersections:
-                if self.intersection_error:
-                    d = np.linalg.norm(
-                        wpoints[:, :, i_step, None, :2] - wpoints[:, :, :i_step, :2],
-                        axis=-1,
-                    )
-                    sel = d < 0.501 * self.step
-                    if np.any(sel):
-                        w = np.where(sel)
-                        print("\n\nERROR: Streamline self-intersection detected")
-                        for u in range(len(w[0])):
-                            dd = d[w[0][u], w[1][u], w[2][u]]
-                            m = f" State {w[0][u]}, Turbine {w[1][u]}, Step {i_step}, Close to step {w[2][u]} (dist={dd:.2f} m, length={i_step * self.step} m)"
-                            print(m)
-
-                            """
-                            # DEBUG: plot self-intersecting streamline curve
-                            import matplotlib.pyplot as plt
-                            for i in range(n_turbines):
-                                lbl = f"Turbine {i}" if i == w[1][u] else None
-                                ls = "-" if i == w[1][u] else "--"
-                                plt.plot(wpoints[w[0][u], i, :, 0], wpoints[w[0][u], i, :, 1], linestyle=ls, label=lbl)
-                                if i == w[1][u]:
-                                    plt.plot(wpoints[w[0][u], w[1][u], i_step, 0], wpoints[w[0][u], w[1][u], i_step, 1], 'ro', label=f"step {i_step}", zorder=10)
-                                    plt.plot(wpoints[w[0][u], w[1][u], w[2][u], 0], wpoints[w[0][u], w[1][u], w[2][u], 1], 'o', c="black", label=f"step {w[2][u]}", zorder=10)
-                                else:
-                                    plt.plot(wpoints[w[0][u], w[1][u], :, 0], wpoints[w[0][u], w[1][u], :, 1], '.', c="gray")
-                            plt.title(f"State {w[0][u]}, distance={dd:.2f} m")
-                            plt.legend()
-                            plt.show()
-                            plt.close()
-                            """
-
-                        print()
-
-                        raise RuntimeError(
-                            f"Wake frame '{self.name}': Streamline self-intersection detected. {m}"
-                        )
-
-            # store in chunk store:
-            wpoints = wpoints[..., :2]
-            algo.add_to_chunk_store(
-                self.WPOINTS,
-                wpoints,
-                dims=(FC.STATE, FC.TURBINE, self.STEP, FC.XY),
-                mdata=mdata,
-                copy=False,
-            )
-            if source_order is None:
-                source_order = np.argsort(order, axis=1)
-
-        # Select sources without permuting the full cache for every wake.
-        if source_order is None:
-            source_order = np.argsort(self._source_order(fdata), axis=1)
         if downwind_index is not None:
             source_order = source_order[:, downwind_index, None]
-        return wpoints[ssel, source_order]
+        return wpoints[states, source_order]
+
+    def _integrate_streamlines(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        hubs: np.ndarray,
+        order: np.ndarray,
+    ) -> np.ndarray:
+        """Integrate horizontal knots with only one height-bearing query buffer."""
+        n_steps = max(1, int(np.ceil(self._wake_length(algo) / self.step))) + 1
+        wpoints = np.empty((*hubs.shape[:2], n_steps, 2), dtype=config.dtype_double)
+        wpoints[:, :, 0] = hubs[..., :2]
+        query = hubs.astype(config.dtype_double, copy=True)
+        for i_step in range(1, n_steps):
+            tdata = TData.from_points(points=query, mdata=mdata)
+            directions = algo.states.calculate(algo, mdata, fdata, tdata)[FV.WD][..., 0]
+            invalid = ~np.isfinite(directions)
+            if invalid.any():
+                state, source = np.argwhere(invalid)[0]
+                label = mdata[FC.STATE][state] if FC.STATE in mdata else state
+                raise ValueError(
+                    f"{self.name}: Nonfinite wind direction at state {label!r}, "
+                    f"turbine column {order[state, source]}, step {i_step - 1}"
+                )
+            query[..., :2] += wd2uv(directions) * self.step
+            wpoints[:, :, i_step] = query[..., :2]
+
+        if self.intersection_error:
+            self._check_intersections(wpoints, mdata, order)
+        return wpoints
+
+    def _check_intersections(
+        self, wpoints: np.ndarray, mdata: MData, order: np.ndarray
+    ) -> None:
+        """Skip monotone paths before looking for actual segment intersections."""
+        n_steps = wpoints.shape[2]
+        paths = wpoints.reshape(-1, n_steps, 2)
+        for start in range(0, len(paths), _ORDER_TARGET_BLOCK):
+            block = paths[start : start + _ORDER_TARGET_BLOCK]
+            vec = np.diff(block, axis=1)
+            monotone = ((vec > 0).all(axis=1) | (vec < 0).all(axis=1)).any(axis=1)
+            for index in np.flatnonzero(~monotone):
+                pair = self._intersecting_segments(block[index], vec[index])
+                if pair is not None:
+                    state, source = divmod(start + index, order.shape[1])
+                    label = mdata[FC.STATE][state] if FC.STATE in mdata else state
+                    raise RuntimeError(
+                        f"{self.name}: Streamline self-intersection at state "
+                        f"{label!r}, turbine column {order[state, source]}, "
+                        f"segments {pair[0]} and {pair[1]}"
+                    )
+
+    def _intersecting_segments(
+        self, path: np.ndarray, vec: np.ndarray
+    ) -> tuple[int, int] | None:
+        """Test segment pairs whose midpoint distance allows an intersection."""
+        tol = 16 * np.finfo(path.dtype).eps * max(self.step, np.abs(path).max())
+        radius = np.linalg.norm(vec, axis=-1).max() + tol
+        midpoints = path[:-1] + 0.5 * vec
+        tree = cKDTree(midpoints)
+        normals = np.stack((-vec[:, 1], vec[:, 0]), axis=-1)
+        lo = np.minimum(path[:-1], path[1:])
+        hi = np.maximum(path[:-1], path[1:])
+        for start in range(0, len(vec), _ORDER_TARGET_BLOCK):
+            stop = min(start + _ORDER_TARGET_BLOCK, len(vec))
+            neighbors = tree.query_ball_point(midpoints[start:stop], radius)
+            i = np.repeat(np.arange(start, stop), list(map(len, neighbors)))
+            j = np.concatenate(neighbors).astype(np.intp, copy=False)
+
+            # A disjoint box cannot intersect, even for collinear segments.
+            keep = (i < j) & (
+                np.maximum(lo[i], lo[j]) <= np.minimum(hi[i], hi[j]) + tol
+            ).all(axis=1)
+            i, j = i[keep], j[keep]
+            ab = np.einsum(
+                "ij,ikj->ik",
+                normals[i],
+                np.stack((path[j], path[j + 1]), axis=1) - path[i, None],
+            )
+            ba = np.einsum(
+                "ij,ikj->ik",
+                normals[j],
+                np.stack((path[i], path[i + 1]), axis=1) - path[j, None],
+            )
+            threshold = tol * radius
+            hit = (ab.min(axis=1) <= threshold) & (ab.max(axis=1) >= -threshold)
+            hit &= (ba.min(axis=1) <= threshold) & (ba.max(axis=1) >= -threshold)
+
+            # Neighbors always touch at a knot; only overlap beyond it is an error.
+            reverse = np.einsum("ij,ij->i", vec[i], vec[j]) < 0
+            hit &= (j > i + 1) | (reverse & (np.abs(ab[:, 1]) <= threshold))
+            if hit.any():
+                k = np.argmax(hit)
+                return int(i[k]), int(j[k])
+        return None
 
     def get_wake_coos(
         self,
@@ -620,9 +597,9 @@ class Streamlines2D(WakeFrame):
         Project onto the closest point of the piecewise-linear path in the
         horizontal plane, breaking ties in favour of earlier segments.
         The first segment extends upstream so induction is not limited by
-        the integration step. The final segment also extends downstream for
-        ordering; a single-source projection onto that extension returns
-        NaN for the axial and crosswind coordinates. Single-source
+        the integration step. Only the all-source projection extends the final
+        segment downstream; single-source wake coordinates beyond it are NaN.
+        Single-source
         coordinates pass through the configured wake deflection.
         Farm targets excluded by the ordered envelope mask get a negative
         axial coordinate; point calculations do not supply this mask.
@@ -639,14 +616,8 @@ class Streamlines2D(WakeFrame):
             f"Wake frame '{self.name}': Require '{FV.WD}' and '{FV.WS}' in states output, found {states_ovars}"
         )
 
-        # compute streamlines if not already done:
-        if FC.FARM_WAKE_HITS in tdata:
-            source_order = mdata.extra_data.get(self.var("source_order"))
-            wpoints = self._get_streamlines(
-                algo, mdata, fdata, downwind_index, source_order
-            )
-        else:
-            wpoints = self._get_streamlines(algo, mdata, fdata, downwind_index)
+        # Reuse trajectories only within this worker task.
+        wpoints = self._get_streamlines(algo, mdata, fdata, downwind_index)
 
         # compute coordinates:
         coos = np.full(
@@ -657,12 +628,28 @@ class Streamlines2D(WakeFrame):
             if downwind_index is None
             else fdata[FV.TXYH][:, downwind_index, None]
         )
-        self._project(
-            points,
-            wpoints,
-            downstream_extension=downwind_index is None,
-            out=coos[..., :2],
-        )
+        hits = tdata.get(FC.FARM_WAKE_HITS) if downwind_index is not None else None
+        wake_length = self._wake_length(algo) if downwind_index is not None else None
+        if hits is None or hits.all():
+            self._project(
+                points,
+                wpoints,
+                downstream_extension=downwind_index is None,
+                wake_length=wake_length,
+                out=coos[..., :2],
+            )
+        else:
+            # Preserve the sweep slice layout while projecting only its actual hits.
+            active = hits.reshape(n_states, n_points)
+            for state in np.flatnonzero(active.any(axis=1)):
+                selected = active[state]
+                projected = self._project(
+                    points[state : state + 1, selected],
+                    wpoints[state : state + 1],
+                    downstream_extension=False,
+                    wake_length=wake_length,
+                )
+                coos[state, 0, selected, :2] = projected[0, 0]
         coos[:, :, :, 2] = points[:, None, :, 2] - heights[:, :, None, 2]
 
         if downwind_index is None:
@@ -672,8 +659,8 @@ class Streamlines2D(WakeFrame):
         wdfl = algo.wake_deflection
         assert wdfl is not None, "Wake deflection model not initialized"
         coos = wdfl.calc_deflection(algo, mdata, fdata, tdata, downwind_index, coos)
-        if FC.FARM_WAKE_HITS in tdata:
-            np.copyto(coos[..., 0], -1, where=~tdata[FC.FARM_WAKE_HITS])
+        if hits is not None:
+            np.copyto(coos[..., 0], -1, where=~hits)
         return coos
 
     def _project(
@@ -682,10 +669,17 @@ class Streamlines2D(WakeFrame):
         wpoints: np.ndarray,
         *,
         downstream_extension: bool,
+        wake_length: float | None = None,
         out: np.ndarray | None = None,
     ) -> np.ndarray:
         """Return axial and signed radial coordinates, optionally in a NaN-filled view."""
         n_segments = wpoints.shape[2] - 1
+        path_length = n_segments * self.step
+        tolerance = (
+            16
+            * np.finfo(wpoints.dtype).eps
+            * np.maximum(path_length, np.abs(wpoints).max(axis=(2, 3)))[..., None]
+        )
         coos = (
             np.full(
                 (*wpoints.shape[:2], points.shape[1], 2),
@@ -739,9 +733,20 @@ class Streamlines2D(WakeFrame):
                 side = np.take_along_axis(cross, nearest, axis=-1)[..., 0]
                 lateral = np.copysign(np.sqrt(dist2), side)
                 if not downstream_extension and stop == n_segments:
-                    beyond = (segment == stop - start - 1) & (distance > scale)
+                    beyond = axial > path_length + tolerance
                     axial[beyond] = np.nan
                     lateral[beyond] = np.nan
+                    np.copyto(
+                        axial,
+                        path_length,
+                        where=np.abs(axial - path_length) <= tolerance,
+                    )
+                if wake_length is not None and wake_length > 0:
+                    np.copyto(
+                        axial,
+                        np.copysign(wake_length, axial),
+                        where=np.abs(np.abs(axial) - wake_length) <= tolerance,
+                    )
                 np.copyto(coos[..., 0], axial, where=closer)
                 np.copyto(coos[..., 1], lateral, where=closer)
                 np.copyto(best_dist2, dist2, where=closer)
