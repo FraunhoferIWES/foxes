@@ -1083,6 +1083,13 @@ subprocess.
 
 ## Cross-Cutting Decisions
 
+- A wake model can bind its own radius envelope to a farm chunk. Models that
+  do not provide an envelope raise `NotImplementedError` when one is requested.
+  The callable takes signed wake-frame distance, preserves state and source
+  identity, and is never cached or transferred between workers. Threshold
+  contours are not exact support and do not change ordering or contributions.
+  See [ADR-0057](adr/0057-wake-envelopes.md).
+
 - The farm `"default"` variable set covers standard diagnostics and scientific
   point inputs, including `FV.CT`; the separate `"calc"` set is removed.
   Output-requested point calculations merge this default with explicit farm-field

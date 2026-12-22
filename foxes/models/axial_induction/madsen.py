@@ -52,3 +52,23 @@ class MadsenAxialInduction(AxialInductionModel):
 
         """
         return self.k1 * ct + self.k2 * ct**2 + self.k3 * ct**3
+
+    def ct2a_upper_bound(
+        self, ct_max: np.ndarray | float = 1.0
+    ) -> np.ndarray | float | None:
+        """Bound the Madsen induction factor for nonnegative coefficients.
+
+        Parameters
+        ----------
+        ct_max
+            Nonnegative thrust limit for each range starting at zero.
+
+        Returns
+        -------
+        induction
+            Induction at each thrust limit. Return ``None`` if any model
+            coefficient is negative or nonfinite.
+        """
+        if not all(np.isfinite(k) and k >= 0 for k in (self.k1, self.k2, self.k3)):
+            return None
+        return self.ct2a(ct_max)

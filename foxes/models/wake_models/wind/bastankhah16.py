@@ -3,6 +3,8 @@ from __future__ import annotations
 import numpy as np
 from typing import TYPE_CHECKING, Any
 
+from foxes.models.axial_induction import BetzAxialInduction, MadsenAxialInduction
+from foxes.models.wake_models._envelope import line_radius
 from foxes.models.wake_models.dist_sliced import DistSlicedWakeModel
 from foxes.core import Model, WakeK
 from foxes.config import config
@@ -519,6 +521,72 @@ class Bastankhah2016(DistSlicedWakeModel):
         return super().initialize(
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the aligned Gaussian contour without fixing a transition distance.
+
+        Use the larger of the potential-core bound and growth from the
+        near-to-far transition width placed at the rotor plane.
+
+        Parameters
+        ----------
+        x, D
+            Sample distances downstream and corresponding rotor diameters, in metres.
+        ct_max
+            Thrust cap for the potential-core bound.
+        ti_max, k_max
+            Upper bounds on fractional turbulence intensity and dimensionless growth.
+        amb_ti_min
+            Unused because the bound does not require a transition distance.
+        sigmas
+            Number of standard deviations for the Gaussian contribution.
+        deficit_fraction
+            Unused upstream cutoff.
+
+        Returns
+        -------
+        radius
+            One contour bound in metres per sample, including the potential core.
+        """
+        common = self.model
+        assert common is not None, f"{self.name}: Missing initialized near-wake model"
+        induction = common.induction
+        assert not isinstance(induction, str)
+        bound = induction.ct2a_upper_bound(ct_max)
+        if bound is None:
+            return np.full_like(x, np.inf)
+        a = float(bound)
+        if a >= 0.5:
+            return np.full_like(x, np.inf)
+        if isinstance(induction, BetzAxialInduction):
+            ratio = max(1.0, ct_max / induction.ct_max)
+            # Native Betz loses precision when subtracting sqrt(1 - Ct) from 1.
+            error = 4 * np.finfo(np.float64).eps / min(1e-8, induction.ct_max)
+            if error >= 1:
+                return np.full_like(x, np.inf)
+            ratio /= 1 - error
+        elif isinstance(induction, MadsenAxialInduction) and induction.k1 > 0:
+            ratio = 1 / (4 * induction.k1)
+        else:
+            return np.full_like(x, np.inf)
+
+        # Near-wake widths interpolate from the potential core to the shoulder.
+        # The far wake grows from that shoulder at a nonnegative transition x.
+        core = 0.5 * D * np.sqrt(ratio / (1 - 2 * a))
+        shoulder = sigmas * D / np.sqrt(8)
+        k = self.wake_k._envelope_growth(ti_max, k_max)
+        return np.maximum(core, line_radius(x, shoulder, sigmas * k))
 
     def calc_wakes_x_yz(
         self,

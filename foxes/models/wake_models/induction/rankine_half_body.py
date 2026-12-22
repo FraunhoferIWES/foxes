@@ -115,6 +115,53 @@ class RankineHalfBody(TurbineInductionModel):
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
 
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the upstream axial deficit inside and outside the Rankine body.
+
+        Take the larger radius of the body boundary and the exterior
+        deficit contour.
+
+        Parameters
+        ----------
+        x, D
+            Nonpositive wake-frame distances and corresponding rotor diameters,
+            in metres.
+        ct_max
+            Thrust cap for the induction factor that sets the body and deficit sizes.
+        ti_max, k_max, amb_ti_min, sigmas
+            Unused downstream growth bounds and Gaussian cutoff.
+        deficit_fraction
+            Minimum axial deficit as a fraction of inflow wind speed.
+
+        Returns
+        -------
+        radius
+            One upstream axial-deficit radius in metres per sample.
+        """
+        induction = self.induction
+        assert not isinstance(induction, str)
+        bound = induction.ct2a_upper_bound(ct_max)
+        if bound is None:
+            return np.full_like(x, np.inf)
+        a = float(bound)
+        if a == 0:
+            return np.zeros_like(x)
+        q = -2 * x / D
+        body = 2 * a / (np.hypot(q, 2 * np.sqrt(a)) + q)
+        outside = np.cbrt(a * q / (2 * deficit_fraction)) ** 2
+        return D / 2 * np.sqrt(np.maximum(np.maximum(body**2, outside) - q**2, 0))
+
     def new_wake_deltas(
         self, algo: Algorithm, mdata: MData, fdata: FData, tdata: TData
     ) -> dict[str, np.ndarray]:

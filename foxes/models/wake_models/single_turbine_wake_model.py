@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import numpy as np
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
+from numpy.typing import ArrayLike
 
+from foxes.config import config
 from foxes.core import Model, WakeModel, WindVectorWakeSuperposition
 from foxes.utils import new_instance
 import foxes.variables as FV
@@ -79,6 +82,189 @@ class SingleTurbineWakeModel(WakeModel):
             [cast(Model, self.vec_superp)] if self.vec_superp is not None else []
         )
         return w + list(self.superp.values())
+
+    def get_envelope(
+        self,
+        algo: Algorithm,
+        mdata: MData,
+        fdata: FData,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> Callable[[ArrayLike], np.ndarray]:
+        """Bind the model's radius function to the farm chunk.
+
+        Parameters
+        ----------
+        algo
+            Algorithm with this wake model initialized.
+        mdata
+            Model data for the current chunk.
+        fdata
+            Farm data containing rotor diameters on the state and turbine axes.
+        ct_max
+            Upper bound on source thrust coefficient.
+        ti_max
+            Upper bound on source or centreline turbulence intensity as a
+            fraction, depending on the model.
+        k_max
+            Upper bound on the dimensionless growth coefficient.
+        amb_ti_min
+            Lower bound on ambient turbulence intensity as a fraction.
+        sigmas
+            Positive, finite number of standard deviations at the Gaussian edge.
+        deficit_fraction
+            Minimum upstream axial deficit as a fraction of inflow wind speed.
+
+        Returns
+        -------
+        radius
+            Function of signed axial distance in metres. Its output is a radius
+            in metres for each state, source turbine, and supplied sample.
+
+        Raises
+        ------
+        NotImplementedError
+            If the wake model does not provide an envelope radius.
+
+        See Also
+        --------
+        foxes.core.wake_model.WakeModel.get_envelope
+            Input bounds, distance dimensions and numerical conventions.
+
+        Notes
+        -----
+        The function retains a copy of the rotor diameters, not the farm
+        data container.
+        """
+        if type(self)._envelope_radius is SingleTurbineWakeModel._envelope_radius:
+            return super().get_envelope(algo, mdata, fdata)
+
+        if not self.initialized:
+            raise RuntimeError(
+                f"{self.name}: Initialize the wake model before binding an envelope"
+            )
+        if not (
+            0 <= ct_max <= 1
+            and ti_max >= 0
+            and k_max >= 0
+            and 0 <= amb_ti_min <= ti_max
+            and np.isfinite(amb_ti_min)
+            and 0 < deficit_fraction <= 1
+        ):
+            raise ValueError(f"{self.name}: Invalid wake envelope input bounds")
+        if not (np.isfinite(sigmas) and sigmas > 0):
+            raise ValueError(f"{self.name}: sigmas must be finite and positive")
+
+        if FV.D not in fdata:
+            raise ValueError(f"{self.name}: Wake envelope requires rotor diameters")
+        D = np.array(fdata[FV.D], dtype=config.dtype_double, copy=True)
+        if D.ndim != 2 or not np.all(np.isfinite(D) & (D > 0)):
+            raise ValueError(f"{self.name}: Expected positive state-turbine diameters")
+
+        downstream = self.affects_downwind
+        calc_radius = self._envelope_radius
+        name = self.name
+
+        def radius(x: ArrayLike) -> np.ndarray:
+            """Evaluate the bound at signed wake-frame distances.
+
+            Parameters
+            ----------
+            x
+                Distance in metres. Use a scalar for all sources or an array
+                with leading state and turbine axes.
+
+            Returns
+            -------
+            radii
+                Radii in metres with the input array shape, or the farm shape
+                for a scalar distance.
+            """
+            points = np.asarray(x, dtype=config.dtype_double)
+            if points.ndim == 0:
+                points = np.broadcast_to(points, D.shape)
+            if points.ndim < 2 or points.shape[:2] != D.shape:
+                raise ValueError(
+                    f"{name}: Expected x with leading state-turbine shape {D.shape}, "
+                    f"got {points.shape}"
+                )
+            if not np.all(np.isfinite(points)):
+                raise ValueError(f"{name}: Wake envelope distances must be finite")
+
+            out = np.zeros_like(points)
+            active = points >= 0 if downstream else points <= 0
+            if ct_max > 1e-8 and np.any(active):
+                diameters = np.broadcast_to(
+                    D.reshape(D.shape + (1,) * (points.ndim - 2)), points.shape
+                )
+                widths = calc_radius(
+                    points[active],
+                    diameters[active],
+                    ct_max=ct_max,
+                    ti_max=ti_max,
+                    k_max=k_max,
+                    amb_ti_min=amb_ti_min,
+                    sigmas=sigmas,
+                    deficit_fraction=deficit_fraction,
+                )
+                if not np.all(widths >= 0):
+                    raise ValueError(f"{name}: Invalid radius from the wake envelope")
+                out[active] = widths
+            return out
+
+        return radius
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Evaluate the model radius in metres for aligned source samples.
+
+        Parameters
+        ----------
+        x
+            Signed axial distances in metres on the modeled side, flattened
+            into a one-dimensional array.
+        D
+            Rotor diameters in metres, aligned with ``x``.
+        ct_max
+            Upper bound on source thrust coefficient.
+        ti_max
+            Upper bound on turbulence intensity as a fraction.
+        k_max
+            Upper bound on the dimensionless wake growth coefficient.
+        amb_ti_min
+            Lower bound on ambient turbulence intensity as a fraction.
+        sigmas
+            Number of standard deviations at the Gaussian edge.
+        deficit_fraction
+            Minimum upstream axial deficit as a fraction of inflow wind speed.
+
+        Returns
+        -------
+        radii
+            One envelope radius in metres per sample, aligned with ``x``.
+            An infinite radius indicates that a finite bound is unavailable.
+
+        Raises
+        ------
+        NotImplementedError
+            If the wake model does not provide an envelope radius.
+        """
+        raise NotImplementedError(f"{self.name}: Envelope radius is not implemented")
 
     def initialize(
         self,

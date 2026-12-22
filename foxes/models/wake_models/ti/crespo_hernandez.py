@@ -4,6 +4,7 @@ import numpy as np
 from typing import TYPE_CHECKING, Any
 
 from foxes.core import WakeK
+from foxes.models.wake_models._envelope import expansion_at_cap, line_radius
 from foxes.models.wake_models.top_hat import TopHatWakeModel
 from foxes.config import config
 import foxes.variables as FV
@@ -149,6 +150,44 @@ class CrespoHernandezTIWake(TopHatWakeModel):
 
         """
         return {FV.TI: np.zeros_like(tdata[FC.TARGETS][..., 0])}
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the added-TI top-hat radius using rotor expansion at the thrust cap.
+
+        The near- and far-wake TI amplitudes do not change the support radius.
+
+        Parameters
+        ----------
+        x, D
+            Sample distances downstream and corresponding rotor diameters, in metres.
+        ct_max
+            Thrust cap for the initial radius.
+        ti_max, k_max
+            Upper bounds on fractional turbulence intensity and dimensionless growth.
+        amb_ti_min, sigmas, deficit_fraction
+            Unused by this top-hat geometry.
+
+        Returns
+        -------
+        radius
+            One added-TI support radius in metres per sample.
+        """
+        offset = self.sbeta_factor
+        if offset:
+            offset *= expansion_at_cap(self.induction, ct_max)
+        k = self.wake_k._envelope_growth(ti_max, k_max)
+        return line_radius(x, 2 * D * offset, 2 * k)
 
     def calc_wake_radius(
         self,

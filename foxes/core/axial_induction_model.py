@@ -30,6 +30,26 @@ class AxialInductionModel(Model):
         """
         pass
 
+    def ct2a_upper_bound(
+        self, ct_max: np.ndarray | float = 1.0
+    ) -> np.ndarray | float | None:
+        """Bound the axial induction factor over a thrust range.
+
+        Parameters
+        ----------
+        ct_max
+            Nonnegative upper limit on the thrust coefficient. For an array,
+            each entry specifies its own range from zero to that limit.
+
+        Returns
+        -------
+        induction
+            Upper bound on induction over each thrust range, in the same
+            shape as ``ct_max``. Return ``None`` if this model does not
+            certify a bound.
+        """
+        return None
+
     @classmethod
     def new(
         cls,

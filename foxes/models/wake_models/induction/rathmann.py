@@ -122,6 +122,85 @@ class Rathmann(TurbineInductionModel):
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
 
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the upstream axial deficit at its outer radial crossing.
+
+        Use the outer crossing because the near-rotor deficit can peak off
+        axis. Taper the radius when that peak drops below the cutoff.
+
+        Parameters
+        ----------
+        x, D
+            Nonpositive wake-frame distances and corresponding rotor diameters,
+            in metres.
+        ct_max
+            Thrust cap for the axial deficit amplitude.
+        ti_max, k_max, amb_ti_min, sigmas
+            Unused downstream growth bounds and Gaussian cutoff.
+        deficit_fraction
+            Minimum axial deficit as a fraction of inflow wind speed.
+
+        Returns
+        -------
+        radius
+            One upstream axial-deficit radius in metres per sample.
+        """
+        induction = self.induction
+        assert not isinstance(induction, str)
+        bound = induction.ct2a_upper_bound(ct_max)
+        if bound is None:
+            return np.full_like(x, np.inf)
+        a = float(bound)
+        q = np.maximum(-2 * x / D, np.finfo(x.dtype).tiny)
+        h = np.hypot(1, q)
+        amplitude = a * h / (h + q)
+
+        def deficit(radius: np.ndarray) -> np.ndarray:
+            """Evaluate the fractional axial deficit for the current samples.
+
+            Parameters
+            ----------
+            radius
+                Radial distances in units of rotor radius.
+
+            Returns
+            -------
+            axial_deficit
+                Local slowdown as a fraction of inflow wind speed.
+            """
+            area = q * q + radius * radius - 1
+            norm = np.hypot(area, 2 * q)
+            sin_alpha = (2 * q / norm) / np.sqrt(2 * (1 + np.abs(area) / norm))
+            return amplitude * sin_alpha / np.hypot(h, radius)
+
+        # Find the outer crossing, beyond the off-axis peak in the near field.
+        peak_radius = np.sqrt(np.maximum(1 - q * q, 0))
+        peak_deficit = deficit(peak_radius)
+        lo = peak_radius.copy()
+        hi = np.maximum(2, np.cbrt(4 * amplitude * q / deficit_fraction))
+        for _ in range(48):
+            mid = (lo + hi) / 2
+            inside = deficit(mid) >= deficit_fraction
+            lo = np.where(inside, mid, lo)
+            hi = np.where(inside, hi, mid)
+
+        # Taper below the cutoff so an off-axis ring vanishes continuously.
+        taper = np.clip((peak_deficit / deficit_fraction - 0.95) / 0.05, 0, 1)
+        return (
+            D / 2 * np.where(peak_deficit >= deficit_fraction, hi, peak_radius * taper)
+        )
+
     def new_wake_deltas(
         self, algo: Algorithm, mdata: MData, fdata: FData, tdata: TData
     ) -> dict[str, np.ndarray]:

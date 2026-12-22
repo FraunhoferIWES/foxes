@@ -4,6 +4,11 @@ import numpy as np
 from typing import TYPE_CHECKING, Any
 
 from foxes.core import WakeK
+from foxes.models.wake_models._envelope import (
+    expansion_at_cap,
+    line_radius,
+    park_radius,
+)
 from foxes.models.wake_models.gaussian import GaussianWakeModel
 from foxes.config import config
 import foxes.variables as FV
@@ -134,6 +139,52 @@ class TurbOParkWake(GaussianWakeModel):
             self.induction = algo.mbook.axial_induction[self.induction]
         return super().initialize(
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
+        )
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the TurbOPark Gaussian contour with capped rotor expansion.
+
+        Parameters
+        ----------
+        x, D
+            Sample distances downstream and corresponding rotor diameters, in metres.
+        ct_max
+            Thrust cap for the initial width and the growth integral.
+        ti_max, k_max
+            Upper bounds on fractional turbulence intensity and dimensionless growth.
+        amb_ti_min
+            Fractional ambient TI lower bound for the growth integral.
+        sigmas
+            Number of standard deviations from the centreline.
+        deficit_fraction
+            Unused upstream cutoff.
+
+        Returns
+        -------
+        radius
+            One contour radius in metres per sample.
+        """
+        offset = self.sbeta_factor * expansion_at_cap(self.induction, ct_max, limit=3)
+        return park_radius(
+            x,
+            D,
+            sigmas * D * offset,
+            sigmas * self.wake_k._envelope_growth(ti_max, k_max),
+            ct_max,
+            amb_ti_min,
+            self.c1,
+            self.c2,
         )
 
     def calc_amplitude_sigma(
@@ -444,6 +495,50 @@ class TurbOParkWakeIX(GaussianWakeModel):
             )
 
         return super().new_wake_deltas(algo, mdata, fdata, tdata)
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the TurbOPark IX Gaussian contour using the centreline TI cap.
+
+        Parameters
+        ----------
+        x, D
+            Sample distances downstream and corresponding rotor diameters, in metres.
+        ct_max
+            Thrust cap for the initial Gaussian width.
+        ti_max
+            Fractional upper bound on centreline TI, including wake-added TI.
+        k_max
+            Upper bound on the dimensionless multiplier of integrated TI.
+        amb_ti_min
+            Unused because the integral is bounded by the total TI cap.
+        sigmas
+            Number of standard deviations from the centreline.
+        deficit_fraction
+            Unused upstream cutoff.
+
+        Returns
+        -------
+        radius
+            One contour radius in metres per sample.
+        """
+        offset = self.sbeta_factor
+        if offset:
+            offset *= expansion_at_cap(self.induction, ct_max)
+        k = self.wake_k._envelope_growth(ti_max, k_max)
+        # Right-endpoint integration and linear interpolation preserve a TI cap.
+        slope = 0.0 if k == 0 or ti_max == 0 else sigmas * k * ti_max
+        return line_radius(x, sigmas * D * offset, slope)
 
     def calc_amplitude_sigma(
         self,

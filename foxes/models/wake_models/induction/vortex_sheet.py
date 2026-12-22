@@ -117,6 +117,52 @@ class VortexSheet(TurbineInductionModel):
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
 
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the upstream axial deficit by slicing its spherical envelope.
+
+        The sphere radius is set by the cutoff relative to the induction
+        factor at the thrust cap.
+
+        Parameters
+        ----------
+        x, D
+            Nonpositive wake-frame distances and corresponding rotor diameters,
+            in metres.
+        ct_max
+            Thrust cap for the induction factor that sets the sphere size.
+        ti_max, k_max, amb_ti_min, sigmas
+            Unused downstream growth bounds and Gaussian cutoff.
+        deficit_fraction
+            Minimum axial deficit as a fraction of inflow wind speed.
+
+        Returns
+        -------
+        radius
+            One upstream axial-deficit radius in metres per sample.
+        """
+        induction = self.induction
+        assert not isinstance(induction, str)
+        bound = induction.ct2a_upper_bound(ct_max)
+        if bound is None:
+            return np.full_like(x, np.inf)
+        a = float(bound)
+        if a <= deficit_fraction:
+            return np.zeros_like(x)
+        fraction = deficit_fraction / a
+        sphere_sq = (1 - fraction) ** 2 / (fraction * (2 - fraction))
+        return D / 2 * np.sqrt(np.maximum(sphere_sq - (2 * x / D) ** 2, 0))
+
     def new_wake_deltas(
         self, algo: Algorithm, mdata: MData, fdata: FData, tdata: TData
     ) -> dict[str, np.ndarray]:

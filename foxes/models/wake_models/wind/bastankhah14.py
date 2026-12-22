@@ -4,6 +4,7 @@ import numpy as np
 from typing import TYPE_CHECKING, Any
 
 from foxes.core import WakeK
+from foxes.models.wake_models._envelope import expansion_at_cap, line_radius
 from foxes.models.wake_models.gaussian import GaussianWakeModel
 from foxes.config import config
 import foxes.variables as FV
@@ -130,6 +131,51 @@ class Bastankhah2014(GaussianWakeModel):
         return super().initialize(
             algo, loaded_data=loaded_data, force=force, verbosity=verbosity
         )
+
+    def _envelope_radius(
+        self,
+        x: np.ndarray,
+        D: np.ndarray,
+        *,
+        ct_max: float = 1.0,
+        ti_max: float = 0.5,
+        k_max: float = 0.3,
+        amb_ti_min: float = 0.001,
+        sigmas: float = 4.0,
+        deficit_fraction: float = 0.001,
+    ) -> np.ndarray:
+        """Bound the selected Gaussian contour with linear downstream growth.
+
+        Use the specified initial width when available; otherwise derive it
+        from rotor expansion at the thrust cap.
+
+        Parameters
+        ----------
+        x, D
+            Sample distances downstream and corresponding rotor diameters, in metres.
+        ct_max
+            Thrust cap for the rotor expansion calculation.
+        ti_max, k_max
+            Upper bounds on fractional turbulence intensity and dimensionless growth.
+        amb_ti_min
+            Unused by the linear growth bound.
+        sigmas
+            Number of standard deviations from the centreline.
+        deficit_fraction
+            Unused upstream cutoff.
+
+        Returns
+        -------
+        radius
+            One contour radius in metres per sample.
+        """
+        offset = self.sbeta
+        if offset is None:
+            offset = self.sbeta_factor
+            if offset:
+                offset *= expansion_at_cap(self.induction, ct_max)
+        k = self.wake_k._envelope_growth(ti_max, k_max)
+        return line_radius(x, sigmas * D * offset, sigmas * k)
 
     def calc_amplitude_sigma(
         self,
