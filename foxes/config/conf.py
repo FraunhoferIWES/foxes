@@ -212,13 +212,24 @@ class Config(Dict):
         The zone is global to the process, so only reset it between calculations
         that do not overlap. Finish working with the previous farm and its
         results first: the reset does not reproject them, and their projected
-        coordinates are only valid in the zone that is cleared here.
+        coordinates are only valid in the zone that is cleared here. An open
+        engine can be reused, its workers adopt the zone of the next calculation.
 
         Examples
         --------
-        >>> for lonlat in farm_layouts:
-        ...     config.reset_utm_zone()
-        ...     farm = WindFarm(input_is_lonlat=True, utm_zone="from_farm")
+        Two single-turbine farms at 9.0 and 14.5 degrees east:
+
+        >>> import numpy as np
+        >>> import foxes
+        >>> for longitude in (9.0, 14.5):
+        ...     foxes.config.reset_utm_zone()
+        ...     farm = foxes.WindFarm(input_is_lonlat=True, utm_zone="from_farm")
+        ...     turbine = foxes.Turbine(np.array([longitude, 52.0]))
+        ...     farm.add_turbine(turbine, verbosity=0)
+        ...     farm.lock(verbosity=0)
+        ...     print(farm.utm_zone)
+        32U
+        33U
 
         """
         self.__utmn = None

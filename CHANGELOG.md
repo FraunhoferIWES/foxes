@@ -1429,6 +1429,7 @@ This major version introduces the concept of `Engines` which handle the chunking
 - Core:
   - Added `config.reset_utm_zone()`, so that scripts calculating several
     independent farms can select the UTM zone separately for each farm.
+    Workers of a reused engine adopt the zone of the next calculation.
 - Add a chunk-local `WakeModel.get_envelope()` radius function to all built-in
   wake models. Custom models can omit envelope support; calling `get_envelope()`
   on those models raises `NotImplementedError`. Downstream envelopes assume zero
